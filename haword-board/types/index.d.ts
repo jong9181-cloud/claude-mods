@@ -91,6 +91,10 @@ declare module 'claude-code' {
       hudOn: boolean
       version: string
       tz: string
+      /** 예전 이름(work-board)의 업무판이 아직 켜져 있다 */
+      oldMod: boolean
+      /** 업데이트 확인 상태 */
+      upd: { state: 'idle' | 'checking' | 'latest' | 'available' | 'updating' | 'done' | 'error' | 'dev'; latest: string; msg: string }
       folded: Shaped<string[]>
       agents: Shaped<AgentRow[]>
       agentsGone: Shaped<AgentGone>

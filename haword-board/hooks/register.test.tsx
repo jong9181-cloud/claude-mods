@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { projectKey } from './scan'
+import { cmpVer, isDevRoot, judge } from './update'
 import { cellWidth, costOf, parseTz, tzLabel } from './util'
 
 const NOW = Date.parse('2026-12-09T12:00:00Z')
@@ -204,6 +205,9 @@ test('the panel draws its cards on desktop and terminal', async ($, on) => {
     expect(await text(ui, /^▾ 한도$/)).toBe('▾ 한도')
     expect(await text(ui, /^▾ 요일별 사용량$/)).toBe('▾ 요일별 사용량')
     expect(await text(ui, /^▾ 이번 세션$/)).toBe('▾ 이번 세션')
+    // 비어 있어도 카드는 사라지지 않는다
+    expect(await text(ui, /^▾ 에이전트·백그라운드$/)).toBe('▾ 에이전트·백그라운드')
+    expect(await text(ui, /하위 에이전트나 백그라운드 작업이 없어요/)).toBeTruthy()
     expect(await text(ui, /새로고침/)).toBe('↻ 새로고침')
     await ui.unmount()
   }
@@ -876,4 +880,38 @@ test('a time zone can be set for cloud machines whose clock is UTC', async ($, o
   expect(await text(ui, /^\$3\.40$/)).toBeTruthy()
   await ui.unmount()
   await $.command.run({ command: 'board', args: 'tz auto' } as never)
+})
+
+// ── 이름 변경·업데이트 ──
+test('an old work-board still installed is pointed out', async ($, on) => {
+  on('command.list', () => ({ value: [{ name: 'board', description: '', source: 'plugin', plugin: 'work-board' }] }))
+  engine(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /work-board\)이 같이 켜져/)).toBeTruthy()
+  await ui.unmount()
+})
+
+test('versions compare and the update check judges dev, latest and newer', () => {
+  expect(cmpVer('0.9.10', '0.9.9') > 0).toBe(true)
+  expect(cmpVer('0.9.3', '0.9.3')).toBe(0)
+  expect(cmpVer('1.0', '0.9.9') > 0).toBe(true)
+  expect(isDevRoot('C:/Users/u/.claude/dev-mods/x/haword-board')).toBe(true)
+  expect(isDevRoot('/home/u/.claude/plugins/cache/claude-mods/haword-board/0.9.3')).toBe(false)
+  expect(judge('0.9.3', '0.9.3', false).state).toBe('latest')
+  expect(judge('0.9.3', '0.9.4', false).state).toBe('available')
+  expect(judge('0.9.3', '0.9.4', true).state).toBe('dev')
+  expect(judge('0.9.3', undefined, false).state).toBe('error')
+})
+
+test('the update button checks GitHub and shows the result', async ($, on) => {
+  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ version: '9.9.9' }) } }))
+  engine(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^업데이트 확인$/)).toBe('업데이트 확인')
+  const r = await $.command.run({ command: 'board', args: 'update' } as never)
+  expect((r as { text: string }).text).toMatch(/최신 버전\(v9\.9\.9\)/)
+  expect(await text(ui, /최신 버전\(v9\.9\.9\)/)).toBeTruthy()
+  await ui.unmount()
 })

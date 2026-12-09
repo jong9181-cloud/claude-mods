@@ -41,6 +41,8 @@ import {
 export type PaneActions = {
   refresh: () => Promise<void>
   setHud: (isOn: boolean) => Promise<void>
+  checkUpdate: () => Promise<void>
+  runUpdate: () => Promise<void>
   setMetric: (m: Metric) => Promise<void>
   setShareView: (v: ShareView) => Promise<void>
   setShareBy: (v: ShareBy) => Promise<void>
@@ -72,6 +74,10 @@ export type PaneData = {
   hudOn: boolean
   /** 설치된 업무판 버전(못 읽으면 빈 값) */
   version: string
+  /** 예전 이름(work-board)의 업무판이 같이 켜져 있다 */
+  oldMod?: boolean
+  /** 업데이트 확인 상태 */
+  upd?: { state: string; latest: string; msg: string }
   /** 정한 시간대('' = 이 컴퓨터 시계) */
   tz: string
   folded: string[]
@@ -664,7 +670,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
             })}
           </Box>
         )}
-        {(shareParts.length > 0 || isProj) && (
+        {hasHistory && (
           <Box flexDirection="column" gap="xs">
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
               <Box flexDirection="row" gap="sm" alignItems="center" flexWrap="wrap">
@@ -681,7 +687,11 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
                 </Box>
               )}
             </Box>
-            {isGui && sv === 'donut' ? (
+            {shareParts.length === 0 ? (
+              <Text size="caption" color="inactive" wrap="wrap">
+                이 기간에는 아직 사용량이 없어요. 다른 기간을 고르면 비중이 보여요.
+              </Text>
+            ) : isGui && sv === 'donut' ? (
               <Box flexDirection="row" gap="lg" alignItems="center">
                 {svg(donutSvg(shareParts), shareAlt, 100, true, 100)}
                 <Box flexDirection="column" gap="xs" flexShrink={1}>
@@ -856,7 +866,16 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
               {usd(s.costUsd)}
             </Text>,
           )
-        : undefined
+        : // 아직 끝난 턴도 비용 정보도 없을 때도 카드는 둔다.
+          card(
+            'session',
+            '이번 세션',
+            model || '대기 중',
+            <Text size="caption" color="inactive" wrap="wrap">
+              첫 턴이 끝나면 턴별 토큰과 API 환산 비용이 여기에 쌓여요.
+            </Text>,
+            undefined,
+          )
 
   // ── 5. 에이전트·백그라운드 ──
   const live = arows.filter(isLive)
@@ -1036,6 +1055,17 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const tzNote = d.tz ? `${d.tz} · ` : tzNow === 0 ? 'UTC 기준(/board tz +9) · ' : ''
 
   // ── 바닥줄: 새로고침과 HUD 켜고 끄기 ──
+  const upd = d.upd ?? { state: 'idle', latest: '', msg: '' }
+  const updLabel =
+    upd.state === 'checking'
+      ? '확인 중…'
+      : upd.state === 'available'
+        ? `↑ v${upd.latest} 업데이트`
+        : upd.state === 'updating'
+          ? '업데이트 중…'
+          : upd.state === 'done'
+            ? '다시 시작하면 적용'
+            : '업데이트 확인'
   const footer = (
     <Box key="footer" flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs">
       <Text size="caption" color="inactive" wrap="truncate-end">
@@ -1054,14 +1084,30 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
             {isHudOn ? 'HUD 끄기' : 'HUD 켜기'}
           </Text>
         </Button>
+        <Button key="upd" plain onPress={() => (upd.state === 'available' ? act.runUpdate() : upd.state === 'checking' || upd.state === 'updating' || upd.state === 'done' ? undefined : act.checkUpdate())}>
+          <Text size="caption" color={upd.state === 'available' ? 'claude' : upd.state === 'done' ? 'success' : 'suggestion'} weight={upd.state === 'available' ? 'semibold' : undefined}>
+            {updLabel}
+          </Text>
+        </Button>
       </Box>
     </Box>
   )
+  const updLine =
+    upd.msg !== '' ? (
+      <Text key="upd-msg" size="caption" color={upd.state === 'error' ? 'warning' : upd.state === 'done' || upd.state === 'latest' ? 'success' : 'inactive'} wrap="wrap">
+        {upd.msg}
+      </Text>
+    ) : undefined
 
   // 진행 중인 작업이 있으면 맨 위, 끝났으면 한도 아래
   const isPlanActive = steps.some(p => p.status !== 'completed')
   return (
     <Box flexDirection="column" gap="md">
+      {d.oldMod && (
+        <Text key="old-mod" size="caption" color="warning" wrap="wrap">
+          ⚠ 예전 이름의 업무판(work-board)이 같이 켜져 있어서 패널·HUD가 두 벌일 수 있어요. 터미널에서 claude plugin uninstall work-board 로 지워 주세요.
+        </Text>
+      )}
       {isPlanActive && planCard}
       {live.length > 0 && agentsCard}
       {limitsCard}
@@ -1070,6 +1116,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
       {sessionCard}
       {live.length === 0 && agentsCard}
       {footer}
+      {updLine}
     </Box>
   )
 }

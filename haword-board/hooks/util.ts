@@ -12,6 +12,7 @@ export const STORE = {
   share: 'share-1',
   shareBy: 'shareby-1',
   tz: 'tz-1',
+  upd: 'upd-1',
 } as const
 
 export const PANE = 'haword-board'

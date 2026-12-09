@@ -6,7 +6,7 @@ Claude Code 오른쪽 패널에 **Claude가 하는 작업**과 **사용량**을 
 /plugin install haword-board --marketplace jong9181-cloud/claude-mods
 ```
 
-> 0.9.0부터 이름이 work-board에서 haword-board로 바뀌었습니다. 예전 이름으로 설치했다면 `claude plugin uninstall work-board` 후 새로 설치하세요(사용량 기록은 처음 한 번 다시 읽습니다).
+> 0.9.0부터 이름이 work-board에서 haword-board로 바뀌었습니다. 예전 이름으로 설치했다면 `claude plugin uninstall work-board` 후 새로 설치하세요(둘 다 켜져 있으면 패널 맨 위에 경고가 뜹니다)(사용량 기록은 처음 한 번 다시 읽습니다).
 
 데스크톱 앱에서 설치하는 방법은 [저장소 README](../README.md#설치)를 보세요.
 
@@ -74,6 +74,7 @@ Claude Code 오른쪽 패널에 **Claude가 하는 작업**과 **사용량**을 
 
 - `/board`: 패널 열기
 - `/board hud on` / `/board hud off`: 입력창 위 HUD 켜기 / 끄기 (`/board hud`만 쓰면 켜고 끄기를 바꿉니다)
+- `/board update`: 새 버전이 있는지 확인하고 있으면 바로 업데이트합니다(패널 맨 아래 **업데이트 확인** 버튼과 같음). 적용은 Claude Code를 다시 시작하거나 `/reload-plugins` 한 뒤부터입니다. 업무판은 6시간에 한 번 조용히 확인해서 새 버전이 있을 때만 버튼에 `↑ v0.0.0 업데이트`로 알립니다.
 - `/board tz +9`: 시간대 정하기. 클라우드 컴퓨터처럼 시계가 UTC인 곳에서 시각과 하루 경계를 내 시간으로 맞춥니다(`/board tz auto`로 되돌리기, `/board tz`로 지금 값 보기). 바꾸면 요일별 사용량을 처음부터 다시 읽습니다.
 - `/board refresh`: 한도 · 환경 · 에이전트 · 기록을 바로 다시 읽기 (패널의 ↻ 새로고침과 같습니다)
 

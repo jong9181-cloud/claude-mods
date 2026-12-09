@@ -7,6 +7,7 @@ import { renderHud } from './hud'
 import { readEnv, readLimits } from './limits'
 import { renderMainPane, renderPlanPane, type PaneActions, type PlanActions } from './pane'
 import { claimLock, exclusive, follow, mem, planScan, projectKey, resetMem, scanStep, type ScanSink } from './scan'
+import { AUTO_EVERY, fetchLatest, isDevRoot, judge, runUpdate, UPD_IDLE, type Upd } from './update'
 import { isTzSet, PANE, PLAN_PANE, parseTz, setTzOffset, STORE, tzLabel, tzOffsetMin } from './util'
 
 // 화면이 읽는 값. 세션 동안 유지되고, 바뀌면 읽는 화면만 다시 그린다.
@@ -31,6 +32,45 @@ const curProj = atom({ plugin: 'haword-board', key: 'curProj' } as const, '' as 
 // 정한 시간대 표시('' = 이 컴퓨터 시계). 바뀌면 화면을 다시 그린다.
 const tz = atom({ plugin: 'haword-board', key: 'tz' } as const, '' as string)
 const version = atom({ plugin: 'haword-board', key: 'version' } as const, '' as string)
+const oldMod = atom({ plugin: 'haword-board', key: 'oldMod' } as const, false as boolean)
+
+const upd = atom({ plugin: 'haword-board', key: 'upd' } as const, UPD_IDLE as Upd)
+
+/** 최신 버전을 확인한다. isAuto면 6시간 안에 확인한 결과를 다시 쓴다. */
+async function checkUpdate($: EngineInterface, isAuto: boolean): Promise<void> {
+  const cur = await read($, upd)
+  if (cur.state === 'checking' || cur.state === 'updating' || cur.state === 'done') return
+  const now = await $.clock.now()
+  const saved = (await $.store.get(STORE.upd)) as { at?: number; latest?: string } | undefined
+  let latest = isAuto && saved?.at !== undefined && now - saved.at < AUTO_EVERY ? saved.latest : undefined
+  if (latest === undefined) {
+    if (!isAuto) await update($, upd, (u): Upd => ({ ...u, state: 'checking', msg: '' }))
+    latest = await fetchLatest($)
+    if (latest !== undefined) await $.store.set(STORE.upd, { at: now, latest })
+  }
+  const r = judge(await read($, version), latest, isDevRoot($.plugin.root))
+  // 자동 확인은 새 버전이 있을 때만 알린다(실패·최신은 조용히).
+  await update($, upd, () => (isAuto && r.state !== 'available' && r.state !== 'dev' ? UPD_IDLE : r))
+}
+
+async function doUpdate($: EngineInterface): Promise<void> {
+  const cur = await read($, upd)
+  if (cur.state !== 'available') return
+  await update($, upd, (u): Upd => ({ ...u, state: 'updating', msg: `v${u.latest}로 업데이트하는 중이에요…` }))
+  const r = await runUpdate($, cur.latest)
+  await update($, upd, () => r)
+  if (r.state === 'done') $.ui.toast(r.msg)
+}
+
+// 이름을 바꾸기 전(work-board)의 업무판이 같이 켜져 있으면 패널·HUD·/board가 두 벌이 된다: 알려 준다.
+let tickN = 0
+async function checkOldMod($: EngineInterface): Promise<void> {
+  const cmds = await $.command.list().catch(() => [])
+  const isOld = cmds.some(c => (c.plugin ?? '').split('@')[0] === 'work-board')
+  if (isOld === (await read($, oldMod))) return
+  await update($, oldMod, () => isOld)
+  if (isOld) $.ui.toast('예전 업무판(work-board)이 아직 켜져 있어요. claude plugin uninstall work-board 로 지워 주세요.')
+}
 const hudOn = atom({ plugin: 'haword-board', key: 'hudOn' } as const, true as boolean)
 const folded = atom({ plugin: 'haword-board', key: 'folded' } as const, [] as string[], { shape: 'fold-1' })
 const agents = atom({ plugin: 'haword-board', key: 'agents' } as const, [] as AgentRow[], { shape: 'agents-1' })
@@ -92,6 +132,9 @@ async function refreshAgents($: EngineInterface, now: number): Promise<void> {
 
 /** 타이머가 부르는 일: 기록 읽기(잠금을 쥔 세션만) 또는 받아 보기, 한도(1분)·환경(30초) 새로고침 */
 async function tick($: EngineInterface): Promise<void> {
+  tickN++
+  if (tickN === 2 || tickN === 40) void checkOldMod($)
+  if (tickN === 4) void checkUpdate($, true).catch(() => undefined)
   if (mem.isTickWaiting) return
   mem.isTickWaiting = true
   await exclusive(async () => {
@@ -181,7 +224,7 @@ async function removeDone($: EngineInterface, keys: Set<string> | 'all'): Promis
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'board', description: '업무판 열기 · /board hud on|off · /board tz +9 (시간대)' })
+    await $.command.register({ name: 'board', description: '업무판 열기 · /board hud on|off · /board tz +9 (시간대) · /board update' })
     resetMem((e as unknown as { cwd?: string }).cwd, await $.clock.now(), makeSink($))
     ag.at = 0
     const savedHud = await $.store.get(STORE.hud)
@@ -217,7 +260,15 @@ export const register: Register = on => {
 
   on('command.run', { command: 'board' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
+    if (arg === 'update') {
+      await checkUpdate($, false)
+      const u = await read($, upd)
+      if (u.state !== 'available') return { text: u.msg }
+      await doUpdate($)
+      return { text: (await read($, upd)).msg }
+    }
     if (arg === 'refresh') {
+      await checkOldMod($)
       await refreshNow($, 3, true)
       return { text: '업무판을 새로 읽었어요.' }
     }
@@ -470,6 +521,8 @@ export const register: Register = on => {
     const act: PaneActions = {
       refresh: () => refreshNow($, 3, true),
       setHud: isOn => setHud($, isOn),
+      checkUpdate: () => checkUpdate($, false),
+      runUpdate: () => doUpdate($),
       setMetric: m => setMetric($, m),
       setShareView: async v => {
         await update($, shareView, () => v)
@@ -522,6 +575,8 @@ export const register: Register = on => {
         curProj: await read($, curProj),
         hudOn: await read($, hudOn),
         version: await read($, version),
+        oldMod: await read($, oldMod),
+        upd: await read($, upd),
         tz: await read($, tz),
         folded: await read($, folded),
         agents: await read($, agents),

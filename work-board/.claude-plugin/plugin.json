@@ -1,6 +1,10 @@
 {
   "name": "work-board",
-  "version": "0.2.0",
-  "description": "업무판(할 일·진행 중·한 일)과 토큰 사용량 그래프를 보여 주는 패널",
+  "version": "0.2.1",
+  "description": "업무판(할 일 · 진행 중 · 완료)과 토큰 사용량을 보여 주는 패널",
+  "author": {
+    "name": "jong9181-cloud"
+  },
+  "homepage": "https://github.com/jong9181-cloud/claude-mods",
   "types": "./types/index.d.ts"
 }

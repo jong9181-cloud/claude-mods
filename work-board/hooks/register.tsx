@@ -114,7 +114,7 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'board',
       description:
-        '루나웨이 업무판(할 일 todo, 진행 중 doing, 한 일 done)을 읽거나 고친다. 사용자가 업무판에 추가·이동·삭제·목록을 요청할 때만 쓴다. action: list | add(text, status?) | move(id, status) | remove(id).',
+        '업무판(할 일 todo, 진행 중 doing, 한 일 done)을 읽거나 고친다. 사용자가 업무판에 추가·이동·삭제·목록을 요청할 때만 쓴다. action: list | add(text, status?) | move(id, status) | remove(id).',
       inputSchema: {
         type: 'object',
         properties: {

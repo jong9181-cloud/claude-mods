@@ -4,10 +4,14 @@ export type PlanItem = { content: string; status: PlanStatus }
 export type DoneStep = { content: string; at: number }
 /** 한 턴의 토큰: input은 새로 처리한 입력(캐시 쓰기 포함), cache는 캐시에서 읽은 입력 */
 export type TurnTok = { at: number; input: number; cache: number; output: number }
-/** 하루치 토큰: 입력, 캐시 쓰기, 캐시 읽기, 출력 */
-export type DayUse = { in: number; cw: number; cr: number; out: number }
+/** 하루치 토큰: 입력, 캐시 쓰기, 캐시 읽기, 출력, 모델 계열별 합계 */
+export type DayUse = { in: number; cw: number; cr: number; out: number; m: Record<string, number> }
 export type Limit = { kind: string; pct: number; resetsAt?: string }
-export type Snapshot = { costUsd?: number; contextPct?: number; limits: Limit[] }
+export type Snapshot = { costUsd?: number; contextPct?: number; limits: Limit[]; at: number }
+/** 한도 소진 예측: rate는 시간당 %p, eta는 100%에 닿는 시각, peak는 초기화 때 예상 % */
+export type Forecast = { rate: number; windowH: number; eta?: number; peak?: number; isNew?: boolean }
+/** HUD에 쓰는 작업 환경 */
+export type Env = { model?: string; branch?: string; changes?: number; unpublished?: number }
 export type WeekView = 'this' | 'last' | 'avg'
 
 declare module 'claude-code' {
@@ -19,7 +23,10 @@ declare module 'claude-code' {
       usage: Shaped<Record<string, DayUse>>
       scanState: Shaped<{ busy: boolean; files: number; done: number }>
       snap: Shaped<Snapshot | null>
+      forecast: Shaped<Record<string, Forecast>>
+      env: Shaped<Env>
       week: WeekView
+      folded: Shaped<string[]>
     }
   }
 }

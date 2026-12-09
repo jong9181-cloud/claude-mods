@@ -1,0 +1,13 @@
+{
+  "name": "claude-mods",
+  "owner": { "name": "jong9181-cloud" },
+  "description": "jong9181-cloud의 개인 Claude Code mod 모음",
+  "plugins": [
+    {
+      "name": "work-board",
+      "source": "./work-board",
+      "description": "업무판(할 일·진행 중·한 일)과 토큰 사용량 그래프를 보여 주는 패널",
+      "version": "0.1.0"
+    }
+  ]
+}

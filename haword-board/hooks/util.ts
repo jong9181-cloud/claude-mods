@@ -13,8 +13,8 @@ export const STORE = {
   shareBy: 'shareby-1',
 } as const
 
-export const PANE = 'work-board'
-export const PLAN_PANE = 'work-board-plan'
+export const PANE = 'haword-board'
+export const PLAN_PANE = 'haword-board-plan'
 export const DAY_MS = 86_400_000
 export const HOUR_MS = 3_600_000
 export const WEEKDAYS = ['월', '화', '수', '목', '금', '토', '일']

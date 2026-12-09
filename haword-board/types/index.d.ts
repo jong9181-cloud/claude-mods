@@ -68,7 +68,7 @@ export type BgSnap = { at: number; list: BgTask[] }
 
 declare module 'claude-code' {
   interface PluginState {
-    'work-board': {
+    'haword-board': {
       plan: Shaped<PlanItem[]>
       doneLog: Shaped<DoneStep[]>
       turns: Shaped<TurnTok[]>

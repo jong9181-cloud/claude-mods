@@ -7,9 +7,9 @@ const NOW = Date.parse('2026-12-09T12:00:00Z')
 const H = 3600_000
 
 const PANE = {
-  plugin: 'work-board',
+  plugin: 'haword-board',
   component: 'Pane',
-  requestId: 'work-board',
+  requestId: 'haword-board',
   props: {
     title: '업무판',
     isFocused: false,
@@ -132,7 +132,7 @@ function engine(on: any, o: Opts = {}): Spy {
   })
   let failRead = o.failRead ?? 0
   on('fs.read', (_: unknown, e: { path: string; as?: string; offset?: number; length?: number }) => {
-    if (e.path.endsWith('plugin.json')) return { value: JSON.stringify({ name: 'work-board', version: '9.9.9' }) }
+    if (e.path.endsWith('plugin.json')) return { value: JSON.stringify({ name: 'haword-board', version: '9.9.9' }) }
     if (failRead > 0) {
       failRead -= 1
       throw new Error('EBUSY')
@@ -261,10 +261,10 @@ test('the plan card opens a detail pane with doing, to do and done', async ($, o
   expect(await text(ui, /영상 녹화/)).toContain('◐')
   expect(await text(ui, /^1\/3$/)).toBe('1/3')
   await ui.press({ key: 'open-plan' })
-  expect(spy.opened).toContain('work-board-plan')
+  expect(spy.opened).toContain('haword-board-plan')
   await ui.unmount()
 
-  const detail = await $.ui.mount({ ...PANE, requestId: 'work-board-plan', props: { ...PANE.props, title: 'Claude 작업' }, surface: 'desktop' })
+  const detail = await $.ui.mount({ ...PANE, requestId: 'haword-board-plan', props: { ...PANE.props, title: 'Claude 작업' }, surface: 'desktop' })
   expect(await text(detail, /^진행 중$/)).toBe('진행 중')
   expect(await text(detail, /확인/)).toContain('○')
   expect(await text(detail, /조사/)).toContain('●')
@@ -339,7 +339,7 @@ test('marks for deleted transcripts are dropped from the store', async ($, on) =
 
 const BAND = (cols: number) =>
   ({
-    plugin: 'work-board',
+    plugin: 'haword-board',
     component: 'AbovePrompt',
     surface: 'terminal',
     props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 1, bodyColumns: cols },
@@ -356,7 +356,7 @@ test('the HUD line shows model, branch, context and limits, and opens the panel'
   expect(await text(band, /작업 1\/2/)).toContain('◐')
   spy.opened.length = 0
   await band.press({ key: 'hud-open' })
-  expect(spy.opened).toContain('work-board')
+  expect(spy.opened).toContain('haword-board')
   await band.unmount()
 })
 
@@ -478,7 +478,7 @@ test('background shells from the end of a turn are listed, subagents left to the
 
 // ── 한 일 정리 ──
 
-const DETAIL = { ...PANE, requestId: 'work-board-plan', props: { ...PANE.props, title: 'Claude 작업' }, surface: 'desktop' } as const
+const DETAIL = { ...PANE, requestId: 'haword-board-plan', props: { ...PANE.props, title: 'Claude 작업' }, surface: 'desktop' } as const
 const plan = (items: [string, string][]) => ({ tool: 'mcp__ccd_turn__update_plan', items: items.map(([content, status]) => ({ content, status })) }) as never
 
 test('wrapping up finishes only the running step and leaves untouched steps to do', async ($, on) => {

@@ -1,10 +1,12 @@
-# work-board · 업무판
+# haword-board · 업무판
 
 Claude Code 오른쪽 패널에 **Claude가 하는 작업**과 **사용량**을 띄우고, 입력창 바로 위에 **HUD 한 줄**을 붙입니다.
 
 ```
-/plugin install work-board --marketplace jong9181-cloud/claude-mods
+/plugin install haword-board --marketplace jong9181-cloud/claude-mods
 ```
+
+> 0.9.0부터 이름이 work-board에서 haword-board로 바뀌었습니다. 예전 이름으로 설치했다면 `claude plugin uninstall work-board` 후 새로 설치하세요(사용량 기록은 처음 한 번 다시 읽습니다).
 
 데스크톱 앱에서 설치하는 방법은 [저장소 README](../README.md#설치)를 보세요.
 

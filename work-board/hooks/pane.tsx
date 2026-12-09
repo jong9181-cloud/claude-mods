@@ -1,7 +1,7 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 
-import type { AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, Snapshot, TurnTok, WeekView } from '../types'
-import { BG_NAME, doneKey, elapsedText, isLive, modelTotals, treeOf } from './agents'
+import type { AgentGone, AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, Snapshot, TurnTok, WeekView } from '../types'
+import { BG_NAME, doneKey, elapsedText, isLive, modelTotals, RECENT_MS, treeOf } from './agents'
 import { forecastText } from './limits'
 import { barsSvg, meterSvg, shareSvg, textMeter, type Bar } from './svg'
 import {
@@ -40,6 +40,7 @@ export type PaneActions = {
   setMetric: (m: Metric) => Promise<void>
   setWeek: (v: WeekView) => Promise<void>
   toggleFold: (id: string) => Promise<void>
+  clearAgents: () => Promise<void>
 }
 
 export type PaneData = {
@@ -57,6 +58,7 @@ export type PaneData = {
   hudOn: boolean
   folded: string[]
   agents: AgentRow[]
+  agentsGone: AgentGone
   bg: BgSnap | null
 }
 
@@ -231,7 +233,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
       isInteractive ? <Svg source={source} alt={alt} height={height} isInteractive /> : <Svg source={source} alt={alt} height={height} />
   }
   const width = e.props.bodyColumns ?? 40
-  const { now, plan: steps, turns: tlist, usage: days, scanState: sc, snap: s, forecast: fc, env: ev, week: view, metric: mt, hudOn: isHudOn, folded: foldedList, agents: arows, bg } = d
+  const { now, plan: steps, turns: tlist, usage: days, scanState: sc, snap: s, forecast: fc, env: ev, week: view, metric: mt, hudOn: isHudOn, folded: foldedList, agents: arows, agentsGone: gone, bg } = d
 
   const limits = [...(s?.limits ?? [])].sort((a, b) => LIMIT_ORDER.indexOf(a.kind) - LIMIT_ORDER.indexOf(b.kind))
   const current = steps.find(p => p.status === 'in_progress')
@@ -600,14 +602,16 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const peak = recent.reduce((m, t) => Math.max(m, t.input + t.cache + t.output), 0)
   const model = modelLabel(ev.model)
   // 세션 비용(엔진 집계)에는 하위 에이전트 몫이 들어 있다: 메인과 에이전트로 나눠 보여 준다.
-  const agentUsd = arows.reduce((a, r) => a + (r.usd ?? 0), 0)
-  const agentTok = arows.reduce((a, r) => a + r.tokens, 0)
+  // 목록에서 치운 에이전트(gone)도 이번 세션 합계에는 넣는다.
+  const agentN = arows.length + gone.n
+  const agentUsd = arows.reduce((a, r) => a + (r.usd ?? 0), 0) + gone.usd
+  const agentTok = arows.reduce((a, r) => a + r.tokens, 0) + gone.tokens
   const agentSplit =
-    arows.length === 0
+    agentN === 0
       ? undefined
       : s?.costUsd !== undefined && agentUsd > 0
-        ? `메인 ${usd(Math.max(0, s.costUsd - agentUsd))} + 하위 에이전트 ${arows.length}개 ${usd(agentUsd)} · 에이전트 토큰 ${fmt(agentTok)}(위 합계와 별도)`
-        : `하위 에이전트 ${arows.length}개 · 토큰 ${fmt(agentTok)}(위 합계와 별도)`
+        ? `메인 ${usd(Math.max(0, s.costUsd - agentUsd))} + 하위 에이전트 ${agentN}개 ${usd(agentUsd)} · 에이전트 토큰 ${fmt(agentTok)}(위 합계와 별도)`
+        : `하위 에이전트 ${agentN}개 · 토큰 ${fmt(agentTok)}(위 합계와 별도)`
   const sessionRight = [model, `${tlist.length}턴`, s?.costUsd !== undefined ? usd(s.costUsd) : undefined].filter(Boolean).join(' · ')
   const sessionCard =
     tlist.length > 0
@@ -671,7 +675,10 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
 
   // ── 5. 에이전트·백그라운드 ──
   const live = arows.filter(isLive)
-  const finished = arows.filter(r => !isLive(r)).slice(-5).reverse()
+  // 끝난 에이전트는 30분 안쪽 것만 최근 5개 보여 준다. 나머지는 합계에만 남는다.
+  const allDone = arows.filter(r => !isLive(r))
+  const finished = allDone.filter(r => now - (r.end ?? r.start) <= RECENT_MS).slice(-5).reverse()
+  const hiddenDone = allDone.length - finished.length
   const bgList = bg?.list ?? []
   // 실행 중인 것: 워크플로별로 묶고, 묶음 안에서는 부모 아래로 들여 쓴다. 너무 많으면 앞의 8개만.
   const liveGroups: { wf?: string; items: { row: AgentRow; depth: number }[] }[] = []
@@ -683,6 +690,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     liveGroups.push({ wf, items })
   }
   const totals = modelTotals(arows)
+  for (const [k, v] of Object.entries(gone.mc)) totals[k] = (totals[k] ?? 0) + v
   const agentModels = MODEL_ORDER.map(k => [k, totals[k] ?? 0] as const).filter(([, v]) => v > 0.005)
   const MARK: Record<AgentState, { icon: string; color: 'claude' | 'inactive' | 'success' | 'error' | 'warning' }> = {
     run: { icon: '◐', color: 'claude' },
@@ -737,7 +745,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     )
   }
   const agentsCard =
-    arows.length > 0 || bgList.length > 0
+    agentN > 0 || bgList.length > 0
       ? card(
           'agents',
           '에이전트·백그라운드',
@@ -762,12 +770,24 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
                 )}
               </Box>
             )}
-            {finished.length > 0 && (
+            {allDone.length > 0 && (
               <Box flexDirection="column" gap="xs">
-                <Text size="caption" weight="medium" color="inactive">
-                  최근 끝난 에이전트
-                </Text>
+                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+                  <Text size="caption" weight="medium" color="inactive">
+                    {finished.length > 0 ? '최근 끝난 에이전트' : '30분 안에 끝난 에이전트는 없어요'}
+                  </Text>
+                  <Button key="ag-clear" plain onPress={act.clearAgents}>
+                    <Text size="caption" color="suggestion">
+                      끝난 목록 비우기
+                    </Text>
+                  </Button>
+                </Box>
                 {finished.map(r => agentLine(r))}
+                {hiddenDone > 0 && (
+                  <Text size="caption" color="inactive">
+                    그 전에 끝난 {hiddenDone}개는 아래 합계에만 들어 있어요
+                  </Text>
+                )}
               </Box>
             )}
             {bgList.length > 0 && (
@@ -788,10 +808,10 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
                 ))}
               </Box>
             )}
-            {arows.length > 0 && (
+            {agentN > 0 && (
               <Box flexDirection="column" gap={0}>
                 <Text size="caption" color="inactive" wrap="wrap">
-                  이번 세션 하위 에이전트 {arows.length}개 · {fmt(agentTok)} 토큰{agentUsd > 0 ? ` · API 환산 ${usd(agentUsd)}` : ''}
+                  이번 세션 하위 에이전트 {agentN}개 · {fmt(agentTok)} 토큰{agentUsd > 0 ? ` · API 환산 ${usd(agentUsd)}` : ''}
                 </Text>
                 {agentModels.length > 0 && (
                   <Box flexDirection="row" gap="md" flexWrap="wrap">
@@ -812,7 +832,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
           <Text size="caption" color={live.length > 0 ? 'claude' : 'inactive'} wrap="truncate-end">
             {live.length > 0
               ? `◐ ${live.length}개 실행 중 · ${live.map(r => r.desc).join(', ')}`
-              : `${arows.length > 0 ? `에이전트 ${arows.length}개 끝남${agentUsd > 0 ? ` · ${usd(agentUsd)}` : ''}` : ''}${arows.length > 0 && bgList.length > 0 ? ' · ' : ''}${bgList.length > 0 ? `백그라운드 ${bgList.length}개` : ''}`}
+              : `${agentN > 0 ? `에이전트 ${agentN}개 끝남${agentUsd > 0 ? ` · ${usd(agentUsd)}` : ''}` : ''}${agentN > 0 && bgList.length > 0 ? ' · ' : ''}${bgList.length > 0 ? `백그라운드 ${bgList.length}개` : ''}`}
           </Text>,
         )
       : undefined

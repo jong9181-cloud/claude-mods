@@ -84,7 +84,7 @@ function base64(b: number[]): string {
   return out
 }
 
-type Opts = { burn?: unknown; lock?: unknown; hist?: unknown; file?: string; agents?: unknown[]; mtime?: number }
+type Opts = { burn?: unknown; lock?: unknown; hist?: unknown; file?: string; agents?: unknown[]; mtime?: number; clock?: { t: number } }
 type Spy = { reads: number; stats: number; opened: string[]; sets: { key: string; value: any }[] }
 
 function engine(on: any, o: Opts = {}): Spy {
@@ -108,7 +108,7 @@ function engine(on: any, o: Opts = {}): Spy {
     return { value: { isSet: true, version: versions[e.key] } }
   })
   on('store.delete', () => ({ value: { isDeleted: true, version: 0 } }))
-  on('clock.now', () => ({ value: NOW }))
+  on('clock.now', () => ({ value: o.clock?.t ?? NOW }))
   on('clock.every', () => ({ value: {} }))
   on('session.info', () => ({ value: { transcriptPath: '/home/u/.claude/projects/proj/s1.jsonl' } }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
@@ -635,4 +635,39 @@ test('Fable is priced, labelled and coloured like the other models', async ($, o
   await ui.unmount()
   // Mythos도 Fable로 센다
   expect(Math.round(costOf('claude-mythos-1', { input: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 }) * 100)).toBe(800)
+})
+
+// ── 끝난 에이전트 정리 ──
+
+const twoDone = () => [
+  agentInfo({ status: 'completed', taskStatus: 'completed' }),
+  agentInfo({ id: 'a2', description: '두 번째', status: 'completed', taskStatus: 'completed', cost: { usd: 0.3 } }),
+]
+
+test('the finished list can be emptied, keeping the session totals', async ($, on) => {
+  engine(on, { agents: twoDone() })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^최근 끝난 에이전트$/)).toBeTruthy()
+  await ui.press({ key: 'ag-clear' })
+  expect(await ui.find({ type: 'Text', text: /^최근 끝난 에이전트$/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /^코드 훑기$/ })).toBeFalsy()
+  // 엔진 목록에 남아 있어도 다시 나타나지 않고, 합계는 그대로
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /^코드 훑기$/ })).toBeFalsy()
+  expect(await text(ui, /^이번 세션 하위 에이전트/)).toBe('이번 세션 하위 에이전트 2개 · 40K 토큰 · API 환산 $0.42')
+  expect(await text(ui, /^메인 /)).toContain('하위 에이전트 2개 $0.42')
+  await ui.unmount()
+})
+
+test('agents finished more than 30 minutes ago drop out of the recent list', async ($, on) => {
+  const clock = { t: NOW }
+  engine(on, { agents: twoDone(), clock })
+  await start($)
+  clock.t = NOW + 31 * 60_000
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await text(ui, /30분 안에 끝난/)).toBe('30분 안에 끝난 에이전트는 없어요')
+  expect(await text(ui, /^그 전에 끝난/)).toBe('그 전에 끝난 2개는 아래 합계에만 들어 있어요')
+  await ui.unmount()
 })

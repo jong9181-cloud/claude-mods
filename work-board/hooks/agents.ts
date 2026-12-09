@@ -1,6 +1,6 @@
 import type { AgentInfo } from 'claude-code'
 
-import type { AgentRow, AgentState, BgTask, DoneStep } from '../types'
+import type { AgentGone, AgentRow, AgentState, BgTask, DoneStep } from '../types'
 import { costOf, family } from './util'
 
 // 하위 에이전트와 백그라운드 작업 정리. 상태 값은 register.tsx가 쥐고, 여기서는 계산만 한다.
@@ -103,12 +103,43 @@ function rowOf(a: AgentInfo, prev: AgentRow | undefined, now: number, wf: WfTag 
   }
 }
 
-/** 엔진의 에이전트 목록을 지난 기록에 합친다. 목록에서 빠진 실행 중 에이전트는 끝난 것으로 본다. */
-export function mergeAgents(prev: AgentRow[], list: AgentInfo[], now: number, wf: Record<string, WfTag> = {}): AgentRow[] {
+/** 끝난 에이전트를 이 시간이 지나면 '최근 끝난' 목록에서 숨긴다(합계에는 남는다). */
+export const RECENT_MS = 30 * 60_000
+
+export const NO_GONE: AgentGone = { n: 0, tokens: 0, usd: 0, mc: {}, ids: [] }
+
+/** 끝난 에이전트들을 치운 합계에 더한다. */
+export function addGone(g: AgentGone, rows: AgentRow[]): AgentGone {
+  if (rows.length === 0) return g
+  const mc = { ...g.mc }
+  for (const r of rows) for (const [k, v] of Object.entries(r.mc ?? {})) mc[k] = (mc[k] ?? 0) + v
+  return {
+    n: g.n + rows.length,
+    tokens: g.tokens + rows.reduce((a, r) => a + r.tokens, 0),
+    usd: g.usd + rows.reduce((a, r) => a + (r.usd ?? 0), 0),
+    mc,
+    ids: [...g.ids, ...rows.map(r => r.id)].slice(-300),
+  }
+}
+
+/**
+ * 엔진의 에이전트 목록을 지난 기록에 합친다. 목록에서 빠진 실행 중 에이전트는 끝난 것으로 본다.
+ * 치운 에이전트(gone)는 엔진 목록에 남아 있어도 다시 넣지 않는다. 끝난 것이 너무 많으면 오래된 것을
+ * dropped로 돌려준다(부르는 쪽이 합계에 더한다).
+ */
+export function mergeAgents(
+  prev: AgentRow[],
+  list: AgentInfo[],
+  now: number,
+  wf: Record<string, WfTag> = {},
+  gone: string[] = [],
+): { rows: AgentRow[]; dropped: AgentRow[] } {
   const byId = new Map(prev.map(r => [r.id, r]))
+  const skip = new Set(gone)
   const seen = new Set<string>()
   const out: AgentRow[] = []
   for (const a of list) {
+    if (skip.has(a.id)) continue
     seen.add(a.id)
     out.push(rowOf(a, byId.get(a.id), now, wf[a.id]))
   }
@@ -118,8 +149,9 @@ export function mergeAgents(prev: AgentRow[], list: AgentInfo[], now: number, wf
   }
   out.sort((a, b) => a.start - b.start)
   const finished = out.filter(r => !isLive(r))
-  const drop = new Set(finished.slice(0, Math.max(0, finished.length - KEEP_DONE)).map(r => r.id))
-  return out.filter(r => !drop.has(r.id))
+  const dropped = finished.slice(0, Math.max(0, finished.length - KEEP_DONE))
+  const drop = new Set(dropped.map(r => r.id))
+  return { rows: out.filter(r => !drop.has(r.id)), dropped }
 }
 
 /** 턴이 끝날 때 엔진이 알려 준 백그라운드 작업 중 에이전트가 아닌 것(셸·모니터·워크플로 등) */

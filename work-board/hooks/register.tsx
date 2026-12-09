@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, Snapshot, TurnTok, WeekView } from '../types'
-import { bgOf, doneKey, isBusy, mergeAgents, reportState, type WfTag } from './agents'
+import type { AgentGone, AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, Snapshot, TurnTok, WeekView } from '../types'
+import { addGone, bgOf, doneKey, isBusy, isLive, mergeAgents, NO_GONE, reportState, type WfTag } from './agents'
 import { renderHud } from './hud'
 import { readEnv, readLimits } from './limits'
 import { renderMainPane, renderPlanPane, type PaneActions, type PlanActions } from './pane'
@@ -24,6 +24,7 @@ const metric = atom({ plugin: 'work-board', key: 'metric' } as const, 'cost' as 
 const hudOn = atom({ plugin: 'work-board', key: 'hudOn' } as const, true as boolean)
 const folded = atom({ plugin: 'work-board', key: 'folded' } as const, [] as string[], { shape: 'fold-1' })
 const agents = atom({ plugin: 'work-board', key: 'agents' } as const, [] as AgentRow[], { shape: 'agents-1' })
+const agentsGone = atom({ plugin: 'work-board', key: 'agentsGone' } as const, NO_GONE as AgentGone, { shape: 'agone-1' })
 const bg = atom({ plugin: 'work-board', key: 'bg' } as const, null as BgSnap | null, { shape: 'bg-1' })
 // 한 일 지우기: 고른 줄, 전체 지우기 확인 중인지, 마지막으로 지운 것(되돌리기용)
 const doneSel = atom({ plugin: 'work-board', key: 'doneSel' } as const, [] as string[], { shape: 'dsel-1' })
@@ -63,7 +64,9 @@ async function refreshAgents($: EngineInterface, now: number): Promise<void> {
   const list = await $.agent.list().catch(() => null)
   if (!list) return
   const prev = await read($, agents)
-  const merged = mergeAgents(prev, list, now, ag.wf)
+  const gone = await read($, agentsGone)
+  const { rows: merged, dropped } = mergeAgents(prev, list, now, ag.wf, gone.ids)
+  if (dropped.length > 0) await update($, agentsGone, g => addGone(g, dropped))
   ag.hasLive = merged.some(isBusy)
   // 목록에서 빠진 에이전트의 워크플로 표시는 지운다(아직 목록에 안 오른 새 에이전트 것은 남긴다).
   const kept = new Set(merged.map(r => r.id))
@@ -353,6 +356,13 @@ export const register: Register = on => {
       refresh: () => refreshNow($, 3, true),
       setHud: isOn => setHud($, isOn),
       setMetric: m => setMetric($, m),
+      clearAgents: async () => {
+        const list = await read($, agents)
+        const done = list.filter(r => !isLive(r))
+        if (done.length === 0) return
+        await update($, agentsGone, g => addGone(g, done))
+        await update($, agents, l => l.filter(r => isLive(r)))
+      },
       setWeek: async v => {
         await update($, week, () => v)
       },
@@ -378,6 +388,7 @@ export const register: Register = on => {
         hudOn: await read($, hudOn),
         folded: await read($, folded),
         agents: await read($, agents),
+        agentsGone: await read($, agentsGone),
         bg: await read($, bg),
       },
       act,

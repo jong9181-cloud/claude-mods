@@ -41,6 +41,8 @@ export type AgentRow = {
   wf?: string
   wfIdx?: number
 }
+/** 목록에서 치운 끝난 에이전트의 합계: 세션 합계에는 계속 넣는다. ids는 다시 나타나지 않게 기억(최근 300개) */
+export type AgentGone = { n: number; tokens: number; usd: number; mc: Record<string, number>; ids: string[] }
 /** 백그라운드 작업(셸·모니터·워크플로) 한 개 */
 export type BgTask = { id: string; type: string; desc: string }
 /** 메인 턴이 끝날 때 엔진이 알려 준 백그라운드 작업 목록 */
@@ -62,6 +64,7 @@ declare module 'claude-code' {
       hudOn: boolean
       folded: Shaped<string[]>
       agents: Shaped<AgentRow[]>
+      agentsGone: Shaped<AgentGone>
       bg: Shaped<BgSnap | null>
       doneSel: Shaped<string[]>
       doneConfirm: boolean

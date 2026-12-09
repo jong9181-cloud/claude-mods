@@ -90,6 +90,7 @@ declare module 'claude-code' {
       curProj: string
       hudOn: boolean
       version: string
+      tz: string
       folded: Shaped<string[]>
       agents: Shaped<AgentRow[]>
       agentsGone: Shaped<AgentGone>

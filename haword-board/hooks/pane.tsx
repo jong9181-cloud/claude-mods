@@ -31,6 +31,7 @@ import {
   projLabel,
   spanText,
   total,
+  tzOffsetMin,
   usd,
   weekdayIndex,
   whenText,
@@ -71,6 +72,8 @@ export type PaneData = {
   hudOn: boolean
   /** 설치된 업무판 버전(못 읽으면 빈 값) */
   version: string
+  /** 정한 시간대('' = 이 컴퓨터 시계) */
+  tz: string
   folded: string[]
   agents: AgentRow[]
   agentsGone: AgentGone
@@ -428,6 +431,22 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
         {isAllDone ? `✓ 끝났어요 · ${n}단계` : `◐ ${current?.content ?? '대기 중'}`}
       </Text>,
     )
+  } else {
+    // 작업 목록이 아직 없어도 카드는 둔다: 한 일을 보거나, 목록이 생기면 여기 뜬다는 걸 알 수 있게.
+    const doneN = d.doneLog.length
+    planCard = card(
+      'plan',
+      'Claude 작업',
+      <Button key="open-plan" plain onPress={() => $.ui.open({ id: PLAN_PANE, title: 'Claude 작업' })}>
+        <Text size="caption" color="suggestion">
+          자세히 보기 ↗
+        </Text>
+      </Button>,
+      <Text size="caption" color="inactive" wrap="wrap">
+        {doneN > 0 ? `지금 진행 중인 작업 목록은 없어요 · 이번 세션에 끝낸 일 ${doneN}개` : 'Claude가 작업 목록을 만들면 여기에 진행 상황이 떠요.'}
+      </Text>,
+      undefined,
+    )
   }
 
   // ── 3. 요일별 사용량 + 모델 비중 ──
@@ -539,7 +558,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
       </Text>
     )
     return (
-      <Box key={`mp-${i}`} flexDirection="row" gap="xs" alignItems="center" flexShrink={1}>
+      <Box key={`mp-${i}`} flexDirection="row" gap="xs" alignItems="center">
         <Text color={p.color}>{isOn ? '◉' : '●'}</Text>
         {p.key !== undefined ? (
           <Button key={`pj-${i}`} plain onPress={() => act.setProjFilter(p.key!)}>
@@ -672,7 +691,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
             ) : (
               <Box flexDirection="column" gap="xs">
                 {isGui && shareParts.length > 0 && svg(shareSvg(shareParts), shareAlt, 10, true)}
-                <Box flexDirection={isProj ? 'column' : 'row'} gap={isProj ? 'xs' : 'md'} flexWrap="wrap">
+                <Box flexDirection="column" gap="xs">
                   {shareParts.map(shareRow)}
                 </Box>
               </Box>
@@ -809,7 +828,35 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
             {fmt(sumIn + sumCache + sumOut)} 토큰
           </Text>,
         )
-      : undefined
+      : s?.costUsd !== undefined
+        ? // 업무판이 켜진 뒤 끝난 턴이 아직 없다(설치 직후 등): 엔진이 알려 준 비용만 먼저 보여 준다.
+          card(
+            'session',
+            '이번 세션',
+            [model, usd(s.costUsd)].filter(Boolean).join(' · '),
+            <Box flexDirection="column" gap="xs">
+              <Text size="title" weight="semibold" tabular>
+                {usd(s.costUsd)}
+              </Text>
+              <Text size="caption" color="inactive" wrap="wrap">
+                API 환산 비용{s.contextPct !== undefined ? ` · 컨텍스트 ${Math.round(s.contextPct)}%` : ''} · 턴별 토큰은 업무판이 켜진 뒤 끝난 턴부터 쌓여요.
+              </Text>
+              {agentSplit && (
+                <Text size="caption" color="inactive" tabular wrap="wrap">
+                  {agentSplit}
+                </Text>
+              )}
+              {cpLine && (
+                <Text size="caption" color="inactive" tabular wrap="wrap">
+                  {cpLine}
+                </Text>
+              )}
+            </Box>,
+            <Text size="caption" color="inactive" tabular>
+              {usd(s.costUsd)}
+            </Text>,
+          )
+        : undefined
 
   // ── 5. 에이전트·백그라운드 ──
   const live = arows.filter(isLive)
@@ -975,11 +1022,16 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
         )
       : undefined
 
+  // 시간이 UTC로 나오는데 따로 정하지 않았으면(클라우드 컴퓨터 등) 알려 준다.
+  const tzNow = tzOffsetMin(now)
+  const tzNote = d.tz ? `${d.tz} · ` : tzNow === 0 ? 'UTC 기준(/board tz +9) · ' : ''
+
   // ── 바닥줄: 새로고침과 HUD 켜고 끄기 ──
   const footer = (
     <Box key="footer" flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs">
       <Text size="caption" color="inactive" wrap="truncate-end">
         {d.version ? `업무판 v${d.version} · ` : ''}
+        {tzNote}
         {sc.role === 'follow' ? `다른 세션이 읽은 기록${sc.at ? ` · ${hhmm(sc.at)}` : ''}` : sc.at ? `기록 확인 ${hhmm(sc.at)}` : '기록 준비 중'}
       </Text>
       <Box flexDirection="row" gap="md">

@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { projectKey } from './scan'
-import { cellWidth, costOf } from './util'
+import { cellWidth, costOf, parseTz, tzLabel } from './util'
 
 const NOW = Date.parse('2026-12-09T12:00:00Z')
 const H = 3600_000
@@ -854,4 +854,26 @@ test('the footer shows the installed version', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await text(ui, /^업무판 v9\.9\.9 · /)).toBeTruthy()
   await ui.unmount()
+})
+
+
+test('a time zone can be set for cloud machines whose clock is UTC', async ($, on) => {
+  expect(parseTz('+9')).toBe(540)
+  expect(parseTz('UTC-5')).toBe(-300)
+  expect(parseTz('5:30')).toBe(330)
+  expect(parseTz('auto')).toBe(null)
+  expect(parseTz('seoul')).toBe(undefined)
+  expect(tzLabel(330)).toBe('UTC+5:30')
+  const spy = engine(on)
+  await start($)
+  const r = (await $.command.run({ command: 'board', args: 'tz 0' } as never)) as { text?: string }
+  expect(r.text).toContain('UTC')
+  expect(spy.sets.find(s => s.key === 'tz-1')?.value).toBe(0)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^12:00 기준$/)).toBeTruthy()
+  expect(await text(ui, /^업무판 v.* · UTC · /)).toBeTruthy()
+  // 기록은 새 시간대로 다시 읽어 같은 합계가 나온다
+  expect(await text(ui, /^\$3\.40$/)).toBeTruthy()
+  await ui.unmount()
+  await $.command.run({ command: 'board', args: 'tz auto' } as never)
 })

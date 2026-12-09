@@ -11,6 +11,7 @@ export const STORE = {
   metric: 'metric-1',
   share: 'share-1',
   shareBy: 'shareby-1',
+  tz: 'tz-1',
 } as const
 
 export const PANE = 'haword-board'
@@ -65,19 +66,55 @@ export function usd(n: number): string {
   return `$${n.toFixed(2)}`
 }
 
+// ── 시간대 ──────────────────────────────────────────────
+// 기본은 이 컴퓨터 시계. 클라우드 컴퓨터는 보통 UTC라서 '/board tz +9'처럼 정할 수 있다.
+const TZ: { min: number | null } = { min: null }
+
+/** 정한 시간대(UTC와의 차이, 분). null이면 이 컴퓨터 시계를 따른다. */
+export function setTzOffset(min: number | null): void {
+  TZ.min = min
+}
+export function isTzSet(): boolean {
+  return TZ.min !== null
+}
+/** 지금 쓰는 시간대의 UTC 차이(분, 동쪽이 +) */
+export function tzOffsetMin(ms: number): number {
+  return TZ.min ?? -new Date(ms).getTimezoneOffset()
+}
+/** 이 컴퓨터 시계의 UTC 차이(분) */
+export function machineTzMin(ms: number): number {
+  return -new Date(ms).getTimezoneOffset()
+}
+/** '+9', '-5', '+5:30', 'UTC+9' → 분. 'auto'·'off'는 null(컴퓨터 시계), 못 읽으면 undefined */
+export function parseTz(s: string): number | null | undefined {
+  const t = s.trim().toLowerCase()
+  if (t === 'auto' || t === 'off' || t === 'reset') return null
+  const m = /^(?:utc|gmt)?\s*([+-]?)(\d{1,2})(?::?(\d{2}))?$/.exec(t)
+  if (!m) return undefined
+  const min = Number(m[2]) * 60 + Number(m[3] ?? 0)
+  if (min > 14 * 60) return undefined
+  return m[1] === '-' ? -min : min
+}
+/** 분 → 'UTC+9', 'UTC+5:30', 'UTC' */
+export function tzLabel(min: number): string {
+  if (min === 0) return 'UTC'
+  const a = Math.abs(min)
+  return `UTC${min < 0 ? '-' : '+'}${Math.floor(a / 60)}${a % 60 ? `:${`${a % 60}`.padStart(2, '0')}` : ''}`
+}
+const shifted = (ms: number) => new Date(ms + tzOffsetMin(ms) * 60_000)
+
 export function localDay(ms: number): string {
-  const d = new Date(ms)
-  return new Date(ms - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
+  return shifted(ms).toISOString().slice(0, 10)
 }
 
 /** 월요일을 0으로 센 요일 */
 export function weekdayIndex(ms: number): number {
-  return (new Date(ms).getDay() + 6) % 7
+  return (shifted(ms).getUTCDay() + 6) % 7
 }
 
 export function hhmm(ms: number): string {
-  const d = new Date(ms)
-  return `${`${d.getHours()}`.padStart(2, '0')}:${`${d.getMinutes()}`.padStart(2, '0')}`
+  const d = shifted(ms)
+  return `${`${d.getUTCHours()}`.padStart(2, '0')}:${`${d.getUTCMinutes()}`.padStart(2, '0')}`
 }
 
 /** 오늘 15:20 / 내일 03:10 / 목 03:10 */

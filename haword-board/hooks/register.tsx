@@ -7,7 +7,7 @@ import { renderHud } from './hud'
 import { readEnv, readLimits } from './limits'
 import { renderMainPane, renderPlanPane, type PaneActions, type PlanActions } from './pane'
 import { claimLock, exclusive, follow, mem, planScan, projectKey, resetMem, scanStep, type ScanSink } from './scan'
-import { PANE, PLAN_PANE, STORE } from './util'
+import { isTzSet, PANE, PLAN_PANE, parseTz, setTzOffset, STORE, tzLabel, tzOffsetMin } from './util'
 
 // 화면이 읽는 값. 세션 동안 유지되고, 바뀌면 읽는 화면만 다시 그린다.
 // (상태 값은 이 파일에서만 읽고 쓴다: 다른 파일은 값을 받아 그리거나 계산만 한다.)
@@ -28,6 +28,8 @@ const shareBy = atom({ plugin: 'haword-board', key: 'shareBy' } as const, 'model
 const projFilter = atom({ plugin: 'haword-board', key: 'projFilter' } as const, '' as string)
 const projNames = atom({ plugin: 'haword-board', key: 'projNames' } as const, {} as Record<string, string>, { shape: 'pnames-1' })
 const curProj = atom({ plugin: 'haword-board', key: 'curProj' } as const, '' as string)
+// 정한 시간대 표시('' = 이 컴퓨터 시계). 바뀌면 화면을 다시 그린다.
+const tz = atom({ plugin: 'haword-board', key: 'tz' } as const, '' as string)
 const version = atom({ plugin: 'haword-board', key: 'version' } as const, '' as string)
 const hudOn = atom({ plugin: 'haword-board', key: 'hudOn' } as const, true as boolean)
 const folded = atom({ plugin: 'haword-board', key: 'folded' } as const, [] as string[], { shape: 'fold-1' })
@@ -179,7 +181,7 @@ async function removeDone($: EngineInterface, keys: Set<string> | 'all'): Promis
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'board', description: '업무판 열기 · /board hud on|off 로 입력창 위 HUD 켜고 끄기' })
+    await $.command.register({ name: 'board', description: '업무판 열기 · /board hud on|off · /board tz +9 (시간대)' })
     resetMem((e as unknown as { cwd?: string }).cwd, await $.clock.now(), makeSink($))
     ag.at = 0
     const savedHud = await $.store.get(STORE.hud)
@@ -197,6 +199,9 @@ export const register: Register = on => {
       }
     })()
     await update($, version, () => ver)
+    const savedTz = await $.store.get(STORE.tz)
+    setTzOffset(typeof savedTz === 'number' ? savedTz : null)
+    await update($, tz, () => (typeof savedTz === 'number' ? tzLabel(savedTz) : ''))
     const savedBy = await $.store.get(STORE.shareBy)
     if (savedBy === 'model' || savedBy === 'project') await update($, shareBy, () => savedBy)
     const cwd = (e as unknown as { cwd?: string }).cwd ?? (await $.session.cwd().catch(() => undefined))
@@ -215,6 +220,26 @@ export const register: Register = on => {
     if (arg === 'refresh') {
       await refreshNow($, 3, true)
       return { text: '업무판을 새로 읽었어요.' }
+    }
+    if (arg === 'tz' || arg.startsWith('tz ')) {
+      const v = parseTz(arg.slice(2))
+      if (v === undefined || arg === 'tz') {
+        const cur = tzLabel(tzOffsetMin(await $.clock.now()))
+        return { text: `지금 시간대는 ${cur}${isTzSet() ? '' : '(이 컴퓨터 시계)'}예요. /board tz +9 처럼 정하고, /board tz auto 로 되돌려요.` }
+      }
+      setTzOffset(v)
+      if (v === null) await $.store.delete(STORE.tz).catch(() => undefined)
+      else await $.store.set(STORE.tz, v)
+      await update($, tz, () => (v === null ? '' : tzLabel(v)))
+      // 날짜 나눔이 바뀌었으니 기록을 처음부터 다시 읽는다.
+      await exclusive(async () => {
+        mem.hist = undefined
+        mem.queue = []
+        mem.plannedAt = 0
+      })
+      await refreshNow($, 3, true)
+      const label = tzLabel(tzOffsetMin(await $.clock.now()))
+      return { text: `시간대를 ${label}${v === null ? '(이 컴퓨터 시계)' : ''}로 맞췄어요. 요일별 사용량은 몇 분 동안 다시 읽어요.` }
     }
     if (arg.startsWith('hud')) {
       const want = arg.endsWith('off') ? false : arg.endsWith('on') ? true : !(await read($, hudOn))
@@ -497,6 +522,7 @@ export const register: Register = on => {
         curProj: await read($, curProj),
         hudOn: await read($, hudOn),
         version: await read($, version),
+        tz: await read($, tz),
         folded: await read($, folded),
         agents: await read($, agents),
         agentsGone: await read($, agentsGone),

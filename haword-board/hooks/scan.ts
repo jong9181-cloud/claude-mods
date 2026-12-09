@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { DayUse, ScanState } from '../types'
-import { costOf, DAY_MS, family, localDay, STORE } from './util'
+import { costOf, DAY_MS, family, localDay, machineTzMin, STORE, tzOffsetMin } from './util'
 
 /** 읽은 결과를 화면 상태로 넘기는 곳(register.tsx가 채운다) */
 export type ScanSink = {
@@ -30,7 +30,13 @@ const KEYS_KEEP_MS = 2 * DAY_MS
 /** off는 다음에 읽을 줄의 시작(바이트), isSkipping은 4 MiB보다 긴 줄을 건너뛰는 중 */
 type FileMark = { off: number; keys: string[]; at: number; isSkipping?: boolean }
 /** names는 프로젝트 키 → 보이는 이름(폴더 이름, 폴더 없는 세션은 세션 제목) */
-type Hist = { files: Record<string, FileMark>; days: Record<string, DayUse>; names?: Record<string, string> }
+/** tz는 날짜를 나눈 시간대(분). 없으면 그 컴퓨터 시계로 나눈 것 */
+type Hist = { files: Record<string, FileMark>; days: Record<string, DayUse>; names?: Record<string, string>; tz?: number }
+
+/** 저장된 기록이 지금 시간대로 날짜를 나눈 것인지(시간대를 바꾸면 처음부터 다시 읽는다) */
+function isSameTz(h: Hist, now: number): boolean {
+  return (h.tz ?? machineTzMin(now)) === tzOffsetMin(now)
+}
 
 /**
  * 사용량을 묶을 프로젝트 키. 작업 폴더(cwd) 기준이고, 워크트리는 원래 저장소로 묶는다.
@@ -184,7 +190,9 @@ export async function claimLock($: EngineInterface, now: number): Promise<boolea
 async function loadHist($: EngineInterface): Promise<Hist> {
   if (!mem.hist) {
     const saved = await getVersioned($, STORE.hist)
-    mem.hist = isHist(saved.value) ? saved.value : { files: {}, days: {}, names: {} }
+    const now = Date.now()
+    mem.hist = isHist(saved.value) && isSameTz(saved.value, now) ? saved.value : { files: {}, days: {}, names: {}, tz: tzOffsetMin(now) }
+    mem.hist.tz = tzOffsetMin(now)
     mem.histVersion = saved.version
     await mem.sink.setDays({ ...mem.hist.days }, { ...mem.hist.names })
     // 예전 버전이 남긴 기록은 지운다(저장 공간이 모든 키 합쳐 4 MiB로 제한된다).
@@ -207,7 +215,7 @@ export async function follow($: EngineInterface, now: number): Promise<void> {
   if (now - mem.followAt < FOLLOW_EVERY) return
   mem.followAt = now
   const saved = await getVersioned($, STORE.hist)
-  const isNew = saved.version !== mem.histVersion && isHist(saved.value)
+  const isNew = saved.version !== mem.histVersion && isHist(saved.value) && isSameTz(saved.value, now)
   // 바뀐 게 있을 때만 화면 상태를 건드린다(괜한 다시 그리기를 줄인다).
   if (!mem.isFollowing || isNew) await mem.sink.setScan(s => ({ ...s, role: 'follow' as const, busy: false, at: now }))
   mem.isFollowing = true

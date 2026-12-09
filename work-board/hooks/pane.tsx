@@ -500,7 +500,9 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const sumOf = (list: (DayUse | undefined)[]) => list.reduce((a, u) => a + valueOf(u), 0)
   const thisSum = sumOf(weekDays(0, todayIdx))
   const lastSame = sumOf(weekDays(1, todayIdx))
-  const delta = lastSame > 0 ? Math.round(((thisSum - lastSame) / lastSame) * 100) : undefined
+  // 기록을 처음부터 읽는 중이면 값이 덜 모인 것이라 지난주 비교를 하지 않는다.
+  const isReading = sc.busy && sc.role === 'scan'
+  const delta = lastSame > 0 && !isReading ? Math.round(((thisSum - lastSame) / lastSame) * 100) : undefined
   const hasHistory = Object.keys(days).length > 0
 
   // 보는 범위의 모델 비중과 캐시 적중률
@@ -555,7 +557,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   let sub: string
   if (view === 'this') {
     headline = show(thisSum)
-    sub = delta !== undefined ? `이번 주 · 지난주 같은 기간보다 ${delta >= 0 ? '+' : ''}${delta}%` : '이번 주'
+    sub = delta !== undefined ? `이번 주 · 지난주 같은 기간보다 ${delta >= 0 ? '+' : ''}${delta}%` : isReading ? `이번 주 · 기록 읽는 중 ${sc.done}/${sc.files}` : '이번 주'
   } else if (view === 'last') {
     headline = show(sumOf(weekDays(1, 6)))
     sub = '지난주 합계'
@@ -584,7 +586,13 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     </Box>,
     !hasHistory ? (
       <Text size="caption" color="inactive">
-        {sc.role === 'follow' ? '다른 세션이 대화 기록을 읽는 중이에요.' : sc.busy ? `대화 기록을 읽는 중이에요 (${sc.done}/${sc.files})` : '대화 기록을 찾는 중이에요.'}
+        {sc.role === 'follow'
+          ? '다른 세션이 대화 기록을 읽는 중이에요.'
+          : sc.busy
+            ? `대화 기록을 읽는 중이에요 (${sc.done}/${sc.files})`
+            : sc.at !== undefined
+              ? '이 컴퓨터에는 아직 최근 35일의 대화 기록이 없어요. 이 세션이 쌓이면 보여요.'
+              : '대화 기록을 찾는 중이에요.'}
       </Text>
     ) : (
       <Box flexDirection="column" gap="sm">
@@ -642,14 +650,12 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
                 </Text>
                 {seg('sb', sb, 'model' as ShareBy, '모델', act.setShareBy)}
                 {seg('sb', sb, 'project' as ShareBy, '프로젝트', act.setShareBy)}
-                {isGui && <Text size="caption" color="inactive">|</Text>}
-                {isGui && seg('sv', sv, 'bar' as ShareView, '막대', act.setShareView)}
-                {isGui && seg('sv', sv, 'donut' as ShareView, '도넛', act.setShareView)}
               </Box>
-              {hitRate !== undefined && (
-                <Text size="caption" color="inactive" tabular>
-                  캐시 적중 {hitRate}%
-                </Text>
+              {isGui && (
+                <Box flexDirection="row" gap="sm" alignItems="center">
+                  {seg('sv', sv, 'bar' as ShareView, '막대', act.setShareView)}
+                  {seg('sv', sv, 'donut' as ShareView, '도넛', act.setShareView)}
+                </Box>
               )}
             </Box>
             {isGui && sv === 'donut' ? (
@@ -666,6 +672,11 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
                   {shareParts.map(shareRow)}
                 </Box>
               </Box>
+            )}
+            {hitRate !== undefined && !isProj && (
+              <Text size="caption" color="inactive" tabular>
+                캐시 적중 {hitRate}%
+              </Text>
             )}
             {isProj && (
               <Box flexDirection="row" gap="sm" alignItems="center" flexWrap="wrap">
@@ -689,8 +700,8 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
         )}
         <Text size="caption" color="inactive" wrap="wrap">
           {legend}
-          {isCost ? ' · API 가격으로 환산한 추정치라 구독 한도와 똑같이 깎이진 않아요' : ''} · 이 PC의 Claude Code 세션 기준
-          {sc.busy && sc.role === 'scan' ? ` · 기록 읽는 중 ${sc.done}/${sc.files}` : ''}
+          {isCost ? ' · API 가격으로 환산한 추정치라 구독 한도와 똑같이 깎이진 않아요' : ''} · 이 컴퓨터의 Claude Code 세션 기준
+          {isReading ? ` · 기록 읽는 중 ${sc.done}/${sc.files}(다 읽으면 값이 맞춰져요)` : ''}
         </Text>
       </Box>
     ),
@@ -719,8 +730,8 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     agentN === 0
       ? undefined
       : s?.costUsd !== undefined && agentUsd > 0
-        ? `메인 ${usd(Math.max(0, s.costUsd - agentUsd))} + 하위 에이전트 ${agentN}개 ${usd(agentUsd)} · 에이전트 토큰 ${fmt(agentTok)}(위 합계와 별도)`
-        : `하위 에이전트 ${agentN}개 · 토큰 ${fmt(agentTok)}(위 합계와 별도)`
+        ? `메인 ${usd(Math.max(0, s.costUsd - agentUsd))} + 하위 에이전트 ${agentN}개 ${usd(agentUsd)} (에이전트 토큰 ${fmt(agentTok)}은 위 토큰에 안 들어가요)`
+        : `하위 에이전트 ${agentN}개 · 토큰 ${fmt(agentTok)} (위 토큰에 안 들어가요)`
   // 이 세션이 속한 프로젝트의 이번 주 합계(폴더 없이 연 세션은 이 세션 자체)
   const cpWeek = cp ? weekDays(0, todayIdx).reduce((a, u) => a + projValue(u, cp), 0) : 0
   const cpLine =
@@ -961,7 +972,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const footer = (
     <Box key="footer" flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs">
       <Text size="caption" color="inactive" wrap="truncate-end">
-        {sc.role === 'follow' ? '다른 세션이 읽은 기록' : sc.at ? `기록 확인 ${hhmm(sc.at)}` : '기록 준비 중'}
+        {sc.role === 'follow' ? `다른 세션이 읽은 기록${sc.at ? ` · ${hhmm(sc.at)}` : ''}` : sc.at ? `기록 확인 ${hhmm(sc.at)}` : '기록 준비 중'}
       </Text>
       <Box flexDirection="row" gap="md">
         <Button key="refresh" plain onPress={act.refresh}>

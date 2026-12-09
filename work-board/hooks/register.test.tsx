@@ -85,7 +85,7 @@ function base64(b: number[]): string {
   return out
 }
 
-type Opts = { burn?: unknown; lock?: unknown; hist?: unknown; file?: string; agents?: unknown[]; mtime?: number; clock?: { t: number } }
+type Opts = { transcript?: string; burn?: unknown; lock?: unknown; hist?: unknown; file?: string; agents?: unknown[]; mtime?: number; clock?: { t: number } }
 type Spy = { reads: number; stats: number; opened: string[]; sets: { key: string; value: any }[] }
 
 function engine(on: any, o: Opts = {}): Spy {
@@ -111,7 +111,7 @@ function engine(on: any, o: Opts = {}): Spy {
   on('store.delete', () => ({ value: { isDeleted: true, version: 0 } }))
   on('clock.now', () => ({ value: o.clock?.t ?? NOW }))
   on('clock.every', () => ({ value: {} }))
-  on('session.info', () => ({ value: { transcriptPath: '/home/u/.claude/projects/proj/s1.jsonl' } }))
+  on('session.info', () => ({ value: { transcriptPath: o.transcript ?? '/home/u/.claude/projects/proj/s1.jsonl' } }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('vcs.detect', (_: unknown, e: { path: string }) => ({ vcs: 'git', root: e.path, mainRoot: null, revision: 'abc1234', branch: 'main', defaultBranch: 'main', remote: null }))
@@ -316,7 +316,7 @@ test('while another session holds the lock, this one only follows its results', 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(spy.reads).toBe(0)
   expect(spy.sets.some(s => s.key === 'hist-4')).toBe(false)
-  expect(await text(ui, /다른 세션이 읽은 기록/)).toBe('다른 세션이 읽은 기록')
+  expect(await text(ui, /다른 세션이 읽은 기록/)).toContain('다른 세션이 읽은 기록')
   await ui.unmount()
 })
 
@@ -764,4 +764,14 @@ test('usage splits by project, a project can filter the week, and the session ca
   const saved = [...spy.sets].reverse().find(s => s.key === 'hist-4')!.value
   expect(saved.names['c:/work/app']).toBe('App')
   expect(saved.names['t:sx']).toBe('푸시 알림 고치기')
+})
+
+test('a cloud session with a Linux folder is named by its folder, and one keeping no history says so', async ($, on) => {
+  expect(projectKey('/home/user/James_Diary', 's1')).toBe('/home/user/James_Diary')
+  engine(on, { transcript: '' })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /대화 기록이 없어요/)).toBeTruthy()
+  expect(await text(ui, /^기록 확인 /)).toBeTruthy()
+  await ui.unmount()
 })

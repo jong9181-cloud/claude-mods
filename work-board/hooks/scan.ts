@@ -24,6 +24,7 @@ const LOCK_TTL = 60_000
 const LOCK_RENEW = 20_000
 const FLUSH_EVERY = 15_000
 const FOLLOW_EVERY = 20_000
+const SEND_EVERY = 5_000
 const KEYS_KEEP_MS = 2 * DAY_MS
 
 /** off는 다음에 읽을 줄의 시작(바이트), isSkipping은 4 MiB보다 긴 줄을 건너뛰는 중 */
@@ -77,7 +78,12 @@ export const mem: {
   isTickWaiting: boolean
   /** 35일보다 오래돼서 건너뛴 파일과 그때 크기: 크기가 그대로면 다시 확인하지 않는다. */
   old: Map<string, number>
+  /** 화면에 아직 넘기지 않은 읽은 결과가 있는지와 마지막으로 넘긴 때(처음 읽는 동안 다시 그리기를 줄인다) */
+  isUnsent: boolean
+  sentAt: number
 } = {
+  isUnsent: false,
+  sentAt: 0,
   id: '',
   sink: noSink,
   queue: [],
@@ -105,6 +111,8 @@ export function resetMem(cwd: string | undefined, now: number, sink: ScanSink): 
   mem.cwd = cwd
   mem.queue = []
   mem.old = new Map()
+  mem.isUnsent = false
+  mem.sentAt = 0
   mem.isFollowing = false
   mem.plannedAt = 0
   mem.snapAt = 0
@@ -226,9 +234,13 @@ export async function planScan($: EngineInterface, now: number): Promise<void> {
   const hist = await loadHist($)
   mem.plannedAt = now
   if (!mem.root) {
-    const info = await $.session.info()
-    const t = info.transcriptPath
-    if (!t) return
+    const info = await $.session.info().catch(() => undefined)
+    const t = info?.transcriptPath
+    if (!t) {
+      // 기록을 남기지 않는 세션(일부 원격·클라우드 환경): 읽을 게 없다고 화면에 알린다.
+      await mem.sink.setScan(() => ({ busy: false, files: 0, done: 0, role: 'scan' as const, at: now }))
+      return
+    }
     mem.root = t.replace(/[\\/][^\\/]*$/, '').replace(/[\\/][^\\/]*$/, '')
   }
   const sep = mem.root.includes('\\') ? '\\' : '/'
@@ -430,6 +442,12 @@ export async function scanStep($: EngineInterface, chunks: number, now: number):
     for (const day of Object.keys(hist.days)) if (day < since) delete hist.days[day]
     if (mem.queue.length === 0) pruneNames(hist)
     mem.isDirty = true
+    mem.isUnsent = true
+  }
+  // 화면에는 다 읽었을 때, 또는 읽는 동안 5초에 한 번만 넘긴다(조각마다 패널 전체를 다시 그리지 않게).
+  if (mem.isUnsent && (mem.queue.length === 0 || now - mem.sentAt >= SEND_EVERY)) {
+    mem.isUnsent = false
+    mem.sentAt = now
     await mem.sink.setDays({ ...hist.days }, { ...hist.names })
   }
   await flushHist($, now, mem.queue.length === 0)

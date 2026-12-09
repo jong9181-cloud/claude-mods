@@ -42,9 +42,14 @@ const ag = { at: 0, hasLive: false, wf: {} as Record<string, WfTag> }
 const pend = { refresh: false }
 
 function makeSink($: EngineInterface): ScanSink {
+  // 프로젝트 이름은 거의 바뀌지 않는다: 바뀐 때만 넘겨 괜한 다시 그리기를 줄인다.
+  let sentNames = ''
   return {
     setDays: async (days, names) => {
       await update($, usage, () => days)
+      const j = JSON.stringify(names)
+      if (j === sentNames) return
+      sentNames = j
       await update($, projNames, () => names)
     },
     setScan: async fn => {

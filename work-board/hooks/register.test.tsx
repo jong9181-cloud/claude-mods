@@ -575,3 +575,64 @@ test('a subagent turn ending does not record a main turn', async ($, on) => {
   expect(await text(ui, /턴 · /)).toBe('Opus 5.5 · 1턴 · $1.23')
   await ui.unmount()
 })
+
+// ── 확인 요청: 새 에이전트, 늘어난 작업, Fable ──
+
+test('a new agent joining later shows up on the card and the HUD', async ($, on) => {
+  const agents: unknown[] = [agentInfo({ status: 'completed', taskStatus: 'completed' })]
+  engine(on, { agents })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^모두 끝났어요$/)).toBe('모두 끝났어요')
+  await $.agent.spawn({ tool_use_id: 't', prompt: 'p', description: '새 조사', subagentType: 'Explore', provider: { kind: 'core' }, parentModel: 'x', background: true, fork: false } as never)
+  agents.push(agentInfo({ id: 'n1', description: '새 조사', startTime: NOW - 5_000 }))
+  await $.command.run({ command: 'board', args: 'refresh' } as never)
+  expect(await text(ui, /개 실행 중$/)).toBe('1개 실행 중')
+  expect(await text(ui, /^새 조사$/)).toBe('새 조사')
+  await ui.unmount()
+  const band = await $.ui.mount(BAND(200))
+  expect(await text(band, /⚙ 에이전트/)).toContain('⚙ 에이전트 1')
+  await band.unmount()
+})
+
+test('the HUD follows a plan that grows from 4 to 5 steps', async ($, on) => {
+  engine(on)
+  await start($, 'terminal')
+  await $.tool.call(plan([['a', 'completed'], ['b', 'in_progress'], ['c', 'pending'], ['d', 'pending']]))
+  const band = await $.ui.mount(BAND(200))
+  expect(await text(band, /작업 /)).toContain('◐ 작업 1/4')
+  await $.tool.call(plan([['a', 'completed'], ['b', 'completed'], ['c', 'in_progress'], ['d', 'pending'], ['e', 'pending']]))
+  expect(await text(band, /작업 /)).toContain('◐ 작업 2/5')
+  await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', advance: true } as never)
+  expect(await text(band, /작업 /)).toContain('◐ 작업 3/5')
+  await band.unmount()
+})
+
+test('Fable is priced, labelled and coloured like the other models', async ($, on) => {
+  // Fable 5.2: 입력 100K×$8 + 출력 10K×$40 = $1.20
+  const F = line('f', 'claude-fable-5-2', { input_tokens: 100_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 10_000 })
+  engine(on, {
+    file: F + String.fromCharCode(10),
+    agents: [
+      agentInfo({
+        id: 'fb',
+        description: '페이블 검토',
+        model: 'claude-fable-5-2',
+        usage: [{ input_tokens: 100_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 10_000, model: 'claude-fable-5-2' }],
+        cost: { usd: 1.2 },
+      }),
+    ],
+  })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // 주간 사용량: Fable 100%
+  expect(await text(ui, /^\$1\.20$/)).toBe('$1.20')
+  expect(await text(ui, /^Fable$/)).toBe('Fable')
+  expect(await text(ui, /^100% · /)).toBe('100% · $1.20')
+  // 에이전트 줄: 모델 이름과 분홍 점
+  expect(await text(ui, /^Explore · Fable/)).toBe('Explore · Fable 5.2 · 110K 토큰 · $1.20')
+  expect(await ui.find({ type: 'Text', text: '●', color: '#D4537E' } as never)).toBeTruthy()
+  await ui.unmount()
+  // Mythos도 Fable로 센다
+  expect(Math.round(costOf('claude-mythos-1', { input: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 }) * 100)).toBe(800)
+})

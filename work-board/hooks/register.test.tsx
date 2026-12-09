@@ -1,6 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 
+import { cellWidth, costOf } from './util'
+
 const NOW = Date.parse('2026-12-09T12:00:00Z')
+const H = 3600_000
 
 const PANE = {
   plugin: 'work-board',
@@ -16,28 +19,102 @@ const PANE = {
   },
 } as const
 
-const line = (id: string, input: number, out: number) =>
-  JSON.stringify({
-    type: 'assistant',
-    timestamp: new Date(NOW - 3600_000).toISOString(),
-    requestId: `req_${id}`,
-    message: { id: `msg_${id}`, model: 'claude-opus-5-5', usage: { input_tokens: input, cache_creation_input_tokens: 0, cache_read_input_tokens: 1000, output_tokens: out } },
-  })
-// msg a는 스트리밍으로 두 줄 찍힌다: 한 번만 세야 한다.
-const FILE = [line('a', 100, 10), line('a', 100, 10), line('b', 200, 20), JSON.stringify({ type: 'user', message: {} })].join('\n') + '\n'
+const line = (id: string, model: string, usage: Record<string, unknown>) =>
+  JSON.stringify({ type: 'assistant', timestamp: new Date(NOW - H).toISOString(), requestId: `req_${id}`, message: { id: `msg_${id}`, model, usage } })
 
-function engine(on: any, burn?: unknown) {
+// a는 스트리밍으로 두 줄 찍힌다: 한 번만 세야 한다.
+// a: Opus 5.5 → 100K×$4 + 1M×$0.2 + 10K×$20 = $0.80
+// b: Opus 5.5 → 200K×$4 + 1M×$0.2 + 20K×$20 = $1.40
+// c: Sonnet 5.5 빠른 모드, 1시간 캐시 쓰기 100K → (100K×$2 + 100K×$2×2) × 2 = $1.20
+const A = line('a', 'claude-opus-5-5', { input_tokens: 100_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 1_000_000, output_tokens: 10_000 })
+const FILE =
+  [
+    A,
+    A,
+    line('b', 'claude-opus-5-5', { input_tokens: 200_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 1_000_000, output_tokens: 20_000 }),
+    line('c', 'claude-sonnet-5-5', {
+      input_tokens: 100_000,
+      cache_creation_input_tokens: 100_000,
+      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 100_000 },
+      cache_read_input_tokens: 0,
+      output_tokens: 0,
+      speed: 'fast',
+    }),
+    JSON.stringify({ type: 'user', message: {} }),
+  ].join('\n') + '\n'
+
+// ── 바이트 단위로 읽는 가짜 파일(엔진처럼 offset·length를 바이트로 센다) ──
+function utf8(s: string): number[] {
+  const out: number[] = []
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!
+    if (c < 0x80) out.push(c)
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63))
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
+    else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
+  }
+  return out
+}
+/** 잘린 글자는 U+FFFD로(엔진과 같게) */
+function decode(b: number[]): string {
+  let out = ''
+  for (let i = 0; i < b.length; ) {
+    const x = b[i]!
+    const n = x < 0x80 ? 1 : x >= 0xf0 ? 4 : x >= 0xe0 ? 3 : x >= 0xc0 ? 2 : 0
+    if (n === 0 || i + n > b.length) {
+      out += String.fromCharCode(0xfffd)
+      i += 1
+      while (i < b.length && (b[i]! & 0xc0) === 0x80) i += 1
+      continue
+    }
+    let c = n === 1 ? x : x & (0xff >> (n + 1))
+    for (let k = 1; k < n; k++) c = (c << 6) | (b[i + k]! & 63)
+    out += String.fromCodePoint(c)
+    i += n
+  }
+  return out
+}
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+function base64(b: number[]): string {
+  let out = ''
+  for (let i = 0; i < b.length; i += 3) {
+    const n = (b[i]! << 16) | ((b[i + 1] ?? 0) << 8) | (b[i + 2] ?? 0)
+    out += B64[(n >> 18) & 63]! + B64[(n >> 12) & 63]! + (i + 1 < b.length ? B64[(n >> 6) & 63]! : '=') + (i + 2 < b.length ? B64[n & 63]! : '=')
+  }
+  return out
+}
+
+type Opts = { burn?: unknown; lock?: unknown; hist?: unknown; file?: string }
+type Spy = { reads: number; opened: string[]; sets: { key: string; value: any }[] }
+
+function engine(on: any, o: Opts = {}): Spy {
+  const spy: Spy = { reads: 0, opened: [], sets: [] }
+  const bytes = utf8(o.file ?? FILE)
+  const stored: Record<string, unknown> = { 'burn-1': o.burn, 'scan-lock-1': o.lock, 'hist-3': o.hist }
+  const versions: Record<string, number> = { 'scan-lock-1': o.lock ? 5 : 0, 'hist-3': o.hist ? 7 : 0 }
   on('command.register', () => ({ value: { command: 'board' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('store.get', (_: unknown, e: { key: string }) => ({ value: e.key === 'burn-1' ? burn : undefined }))
+  on('ui.open', (_: unknown, e: { id: string }) => {
+    spy.opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('store.get', (_: unknown, e: { key: string; isVersioned?: boolean }) =>
+    e.isVersioned ? { value: stored[e.key], version: versions[e.key] ?? 0 } : { value: stored[e.key] },
+  )
+  on('store.set', (_: unknown, e: { key: string; value: unknown; ifVersion?: number }) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== (versions[e.key] ?? 0)) return { value: { isSet: false, version: versions[e.key] ?? 0 } }
+    stored[e.key] = e.value
+    versions[e.key] = (versions[e.key] ?? 0) + 1
+    spy.sets.push({ key: e.key, value: JSON.parse(JSON.stringify(e.value)) })
+    return { value: { isSet: true, version: versions[e.key] } }
+  })
+  on('store.delete', () => ({ value: { isDeleted: true, version: 0 } }))
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.every', () => ({ value: {} }))
+  on('session.info', () => ({ value: { transcriptPath: '/home/u/.claude/projects/proj/s1.jsonl' } }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('vcs.detect', (_: unknown, e: { path: string }) => ({ vcs: 'git', root: e.path, mainRoot: null, revision: 'abc1234', branch: 'main', defaultBranch: 'main', remote: null }))
   on('vcs.status', () => ({ changes: [{ path: 'a', state: 'modified' }, { path: 'b', state: 'added' }], unpublished: 1 }))
-  on('store.set', () => ({ value: undefined }))
-  on('clock.now', () => ({ value: NOW }))
-  on('clock.every', () => ({ value: {} }))
-  on('session.info', () => ({ value: { transcriptPath: '/home/u/.claude/projects/proj/s1.jsonl' } }))
   // 엔진이 경로를 OS 표기로 바꿔 넘기므로 구분자와 드라이브를 떼고 비교한다.
   const norm = (p: string) => p.split(String.fromCharCode(92)).join('/').replace(/^[A-Za-z]:/, '')
   on('fs.list', (_: unknown, e: { path: string }) => ({
@@ -45,69 +122,116 @@ function engine(on: any, burn?: unknown) {
       norm(e.path) === '/home/u/.claude/projects'
         ? [{ name: 'proj', kind: 'dir', size: 0 }]
         : norm(e.path) === '/home/u/.claude/projects/proj'
-          ? [{ name: 's1.jsonl', kind: 'file', size: FILE.length }]
+          ? [{ name: 's1.jsonl', kind: 'file', size: bytes.length }]
           : [],
   }))
-  on('fs.stat', () => ({ value: { kind: 'file', size: FILE.length, mtimeMs: NOW, isLink: false } }))
-  on('fs.read', (_: unknown, e: { offset?: number; length?: number }) => ({ value: FILE.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? FILE.length)) }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: bytes.length, mtimeMs: NOW, isLink: false } }))
+  on('fs.read', (_: unknown, e: { as?: string; offset?: number; length?: number }) => {
+    spy.reads += 1
+    const part = bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length))
+    return { value: e.as === 'bytes' ? { base64: base64(part) } : decode(part) }
+  })
   on('session.usage', () => ({
     value: {
       startedAt: 0,
       context: { tokens: 120000, window: 1000000, percent: 12 },
-      rateLimits: [{ kind: 'seven_day', percentUsed: 87, resetsAt: new Date(NOW + 2 * 86_400_000 + 5 * 3600_000).toISOString() }],
+      rateLimits: [{ kind: 'seven_day', percentUsed: 87, resetsAt: new Date(NOW + 2 * 86_400_000 + 5 * H).toISOString() }],
       cost: { usd: 1.23 },
     },
   }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('tool.call', () => ({ result: {} }))
   on('turn.complete', () => ({ text: '' }))
+  on('command.run', () => ({ text: '' }))
+  return spy
 }
 
-const finishTurn = ($: any) =>
-  $.turn.complete({
+const start = async ($: any, surface: 'desktop' | 'terminal' = 'desktop') => {
+  await $.session.start({ cwd: '/', surface, isInteractive: true })
+  await $.turn.complete({
     reason: 'answer',
     answer: '',
     text: '',
     turnId: 't1',
     usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 99000, cache_creation_input_tokens: 0, model: 'x' },
   } as never)
+}
 
-test('the panel draws limits and weekly usage on desktop and terminal, with no task board', async ($, on) => {
+const text = async (ui: any, re: RegExp) => (await ui.find({ type: 'Text', text: re }))?.text as string | undefined
+
+// ── 계산 ──
+
+test('terminal width counts Hangul as two cells', () => {
+  expect(cellWidth('컨텍스트 12%')).toBe(12)
+  expect(cellWidth('◆ Opus 5.5')).toBe(10)
+  expect(cellWidth('⚠ 목')).toBe(5)
+})
+
+test('API cost follows each model price, cache writes, fast mode and long Haiku prompts', () => {
+  const base = { input: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 }
+  expect(Math.round(costOf('claude-opus-5-5', base) * 1e6)).toBe(Math.round(4 * 1e6))
+  expect(Math.round(costOf('claude-fable-5-2', { ...base, input: 0, cacheRead: 1_000_000 }) * 1e6)).toBe(Math.round(0.2 * 1e6))
+  expect(Math.round(costOf('claude-opus-5-5', { ...base, input: 0, cacheWrite5m: 1_000_000 }) * 1e6)).toBe(Math.round(5 * 1e6))
+  expect(Math.round(costOf('claude-opus-5-5', { ...base, isFast: true }) * 1e6)).toBe(Math.round(8 * 1e6))
+  expect(Math.round(costOf('claude-haiku-5-5', { ...base, input: 50_000 }) * 1e6)).toBe(Math.round(0.005 * 1e6))
+  expect(Math.round(costOf('claude-haiku-5-5', { ...base, input: 200_000 }) * 1e6)).toBe(Math.round(0.1 * 1e6))
+  expect(costOf('<synthetic>', base)).toBe(0)
+})
+
+// ── 패널 ──
+
+test('the panel draws its cards on desktop and terminal', async ($, on) => {
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await finishTurn($)
+  await start($)
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /^▾ 한도$/ }))?.text).toBe('▾ 한도')
-    expect((await ui.find({ type: 'Text', text: /^▾ 요일별 사용량$/ }))?.text).toBe('▾ 요일별 사용량')
-    expect(await ui.find({ type: 'Text', text: /^업무$/ })).toBeFalsy()
+    expect(await text(ui, /^▾ 한도$/)).toBe('▾ 한도')
+    expect(await text(ui, /^▾ 요일별 사용량$/)).toBe('▾ 요일별 사용량')
+    expect(await text(ui, /^▾ 이번 세션$/)).toBe('▾ 이번 세션')
+    expect(await text(ui, /새로고침/)).toBe('↻ 새로고침')
     await ui.unmount()
   }
 })
 
-test('limits show the reset countdown and the session cost', async ($, on) => {
+test('limits show the reset countdown and the session shows model and cost', async ($, on) => {
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await finishTurn($)
+  await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /뒤 초기화/ }))?.text).toBe('2일 5시간 뒤 초기화')
-  expect((await ui.find({ type: 'Text', text: /API 환산/ }))?.text).toContain('$1.23')
-  expect((await ui.find({ type: 'Text', text: /1턴/ }))?.text).toContain('Opus 5.5')
+  expect(await text(ui, /뒤 초기화/)).toBe('2일 5시간 뒤 초기화')
+  expect(await text(ui, /1턴/)).toBe('Opus 5.5 · 1턴 · $1.23')
   await ui.unmount()
 })
 
-test('transcripts are summed by day, each message once', async ($, on) => {
+test('weekly usage is API cost by default, each message once', async ($, on) => {
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await finishTurn($)
+  await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // a(100+1000+10) + b(200+1000+20) = 2330
-  expect((await ui.find({ type: 'Text', text: /^2\.3K$/ }))?.text).toBe('2.3K')
+  // a가 두 번 세지면 $4.20이 된다.
+  expect(await text(ui, /^\$3\.40$/)).toBe('$3.40')
+  expect(await text(ui, /^Opus$/)).toBe('Opus')
+  expect(await text(ui, /^65% · /)).toBe('65% · $2.20')
+  expect(await text(ui, /^35% · /)).toBe('35% · $1.20')
+  // 캐시 읽기 2M / 입력 전체 2.5M
+  expect(await text(ui, /캐시 적중/)).toBe('캐시 적중 80%')
+
+  await ui.press({ key: 'm-tokens' })
+  expect(await text(ui, /^2\.5M$/)).toBe('2.5M')
+  await ui.unmount()
+})
+
+test('a card folds to a one-line summary', async ($, on) => {
+  engine(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-week' })
+  expect(await text(ui, /^▸ 요일별 사용량$/)).toBe('▸ 요일별 사용량')
+  expect(await text(ui, /^이번 주 /)).toBe('이번 주 $3.40')
+  expect(await ui.find({ type: 'Text', text: /^모델별 비중$/ })).toBeFalsy()
   await ui.unmount()
 })
 
 test('the plan card opens a detail pane with doing, to do and done', async ($, on) => {
-  engine(on)
+  const spy = engine(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({
     tool: 'mcp__ccd_turn__update_plan',
@@ -118,60 +242,84 @@ test('the plan card opens a detail pane with doing, to do and done', async ($, o
     ],
   } as never)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /영상 녹화/ }))?.text).toContain('◐')
-  expect((await ui.find({ type: 'Text', text: /^1\/3$/ }))?.text).toBe('1/3')
-  expect((await ui.find({ type: 'Button', text: /자세히 보기/ }))?.text).toContain('자세히 보기')
+  expect(await text(ui, /영상 녹화/)).toContain('◐')
+  expect(await text(ui, /^1\/3$/)).toBe('1/3')
+  await ui.press({ key: 'open-plan' })
+  expect(spy.opened).toContain('work-board-plan')
   await ui.unmount()
 
   const detail = await $.ui.mount({ ...PANE, requestId: 'work-board-plan', props: { ...PANE.props, title: 'Claude 작업' }, surface: 'desktop' })
-  expect((await detail.find({ type: 'Text', text: /^진행 중$/ }))?.text).toBe('진행 중')
-  expect((await detail.find({ type: 'Text', text: /확인/ }))?.text).toContain('○')
-  expect((await detail.find({ type: 'Text', text: /조사/ }))?.text).toContain('●')
+  expect(await text(detail, /^진행 중$/)).toBe('진행 중')
+  expect(await text(detail, /확인/)).toContain('○')
+  expect(await text(detail, /조사/)).toContain('●')
   await detail.unmount()
 })
 
 test('a minimized widget shows a glance', async ($, on) => {
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await finishTurn($)
+  await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
-  expect((await ui.find({ type: 'Text', text: /7일 한도 87%/ }))?.text).toBe('7일 한도 87%')
+  expect(await text(ui, /7일 한도 87%/)).toBe('7일 한도 87%')
   await ui.unmount()
 })
+
+// ── 예측 ──
 
 test('limits forecast when they run out at the current pace', async ($, on) => {
-  // 25시간 전 63% → 지금 87%: 시간당 약 0.96%p, 13시간쯤 뒤 소진(초기화 2일 5시간 뒤보다 먼저)
-  engine(on, { seven_day: [{ t: NOW - 25 * 3600_000, p: 63 }] })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await finishTurn($)
+  // 25시간 전 63% → 지금 87%: 시간당 약 0.96%p, 13시간쯤 뒤 소진(초기화보다 먼저)
+  engine(on, { burn: { seven_day: [{ t: NOW - 25 * H, p: 63 }] } })
+  await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const v = await ui.find({ type: 'Text', text: /이 속도면/ })
-  expect(v?.text).toContain('시간당 +0.96%p')
-  expect(v?.text).toContain('소진')
+  const v = await text(ui, /이 속도면/)
+  expect(v).toContain('시간당 +0.96%p')
+  expect(v).toContain('소진')
   await ui.unmount()
 })
 
-test('a fresh limit says it is still measuring', async ($, on) => {
-  engine(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await finishTurn($)
+test('a slow pace shows the expected peak before the reset', async ($, on) => {
+  // 25시간 전 82% → 시간당 0.2%p, 초기화(53시간 뒤)까지 97.6%
+  engine(on, { burn: { seven_day: [{ t: NOW - 25 * H, p: 82 }] } })
+  await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /속도 재는 중/ }))?.text).toContain('7일 한도')
+  expect(await text(ui, /예상 최고/)).toContain('초기화 전 예상 최고 98%')
   await ui.unmount()
 })
 
-test('usage is split by model family', async ($, on) => {
-  engine(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await finishTurn($)
+test('a reset limit starts measuring again', async ($, on) => {
+  // 두 시간 전 95%였는데 지금 87%: 초기화된 것으로 보고 기록을 새로 시작
+  engine(on, { burn: { seven_day: [{ t: NOW - 26 * H, p: 60 }, { t: NOW - 2 * H, p: 95 }] } })
+  await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /^모델별 비중$/ }))?.text).toBe('모델별 비중')
-  expect((await ui.find({ type: 'Text', text: /^Opus$/ }))?.text).toBe('Opus')
-  expect((await ui.find({ type: 'Text', text: /^100% · / }))?.text).toBe('100% · 2.3K')
-  // 캐시 읽기 2000 / 입력 전체 2300
-  expect((await ui.find({ type: 'Text', text: /캐시 적중/ }))?.text).toBe('캐시 적중 87%')
+  expect(await text(ui, /속도 재는 중/)).toContain('7일 한도')
   await ui.unmount()
 })
+
+// ── 여러 세션 ──
+
+test('while another session holds the lock, this one only follows its results', async ($, on) => {
+  const day = new Date(NOW - 2 * 60_000).toISOString().slice(0, 10)
+  const spy = engine(on, {
+    lock: { id: 'other', at: NOW },
+    hist: { files: {}, days: { [day]: { in: 1, cw: 0, cr: 0, out: 0, m: { Opus: 1 }, c: 9.99, mc: { Opus: 9.99 } } } },
+  })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(spy.reads).toBe(0)
+  expect(spy.sets.some(s => s.key === 'hist-3')).toBe(false)
+  expect(await text(ui, /다른 세션이 읽은 기록/)).toBe('다른 세션이 읽은 기록')
+  await ui.unmount()
+})
+
+test('marks for deleted transcripts are dropped from the store', async ($, on) => {
+  const spy = engine(on, { hist: { files: { '/gone/old.jsonl': { off: 10, keys: ['x'], at: NOW - 9 * 86_400_000 } }, days: {} } })
+  await start($)
+  const last = [...spy.sets].reverse().find(s => s.key === 'hist-3')
+  expect(last).toBeTruthy()
+  expect(Object.keys(last!.value.files).some((p: string) => p.includes('gone'))).toBe(false)
+  expect(Object.keys(last!.value.files).some((p: string) => p.endsWith('s1.jsonl'))).toBe(true)
+})
+
+// ── HUD ──
 
 const BAND = (cols: number) =>
   ({
@@ -181,33 +329,56 @@ const BAND = (cols: number) =>
     props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 1, bodyColumns: cols },
   }) as never
 
-test('the HUD line shows model, branch, context and limits', async ($, on) => {
-  engine(on)
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await finishTurn($)
+test('the HUD line shows model, branch, context and limits, and opens the panel', async ($, on) => {
+  const spy = engine(on)
+  await start($, 'terminal')
   await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', items: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'in_progress' }] } as never)
   const band = await $.ui.mount(BAND(160))
-  expect((await band.find({ type: 'Text', text: /Opus 5\.5/ }))?.text).toContain('◆')
-  expect((await band.find({ type: 'Text', text: /⎇ main/ }))?.text).toContain('●2')
-  expect((await band.find({ type: 'Text', text: /^7일 / }))?.text).toContain('87%')
-  expect((await band.find({ type: 'Text', text: /작업 1\/2/ }))?.text).toContain('◐')
+  expect(await text(band, /◆ Opus 5\.5/)).toBeTruthy()
+  expect(await text(band, /⎇ main/)).toContain('●2')
+  expect(await text(band, /7일 /)).toContain('87%')
+  expect(await text(band, /작업 1\/2/)).toContain('◐')
+  spy.opened.length = 0
+  await band.press({ key: 'hud-open' })
+  expect(spy.opened).toContain('work-board')
   await band.unmount()
+})
 
-  // 좁으면 덜 중요한 것부터 빠진다
+test('a narrow HUD drops the least important parts, measuring Hangul as two cells', async ($, on) => {
+  engine(on)
+  await start($, 'terminal')
+  // "◆ Opus 5.5 │ 7일 87% · 2일 5시간"은 글자 수로는 28이지만 칸으로는 32: 30칸에 다 안 들어간다.
   const narrow = await $.ui.mount(BAND(30))
-  expect(await narrow.find({ type: 'Text', text: /Opus 5\.5/ })).toBeTruthy()
-  expect(await narrow.find({ type: 'Text', text: /작업 1\/2/ })).toBeFalsy()
+  expect(await text(narrow, /Opus 5\.5/)).toBeTruthy()
+  expect(await narrow.find({ type: 'Text', text: /7일/ })).toBeFalsy()
+  expect(await narrow.find({ type: 'Text', text: /컨텍스트/ })).toBeFalsy()
   await narrow.unmount()
 })
 
-test('a card folds to a one-line summary', async ($, on) => {
-  engine(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await finishTurn($)
+test('the HUD can be turned off from the panel and stays off', async ($, on) => {
+  const spy = engine(on)
+  await start($, 'terminal')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'hud-toggle' })
+  expect(await text(ui, /HUD 켜기/)).toBe('HUD 켜기')
+  await ui.unmount()
+  expect(spy.sets.find(s => s.key === 'hud-1')?.value).toBe(false)
+  const band = await $.ui.mount(BAND(160))
+  expect(await band.find({ type: 'Text', text: /Opus 5\.5/ })).toBeFalsy()
+  await band.unmount()
+})
+
+test('a line longer than 4 MiB is skipped and an unfinished last line waits, with Hangul cut mid-character', async ($, on) => {
+  // A │ 한글로 4.5 MB인 한 줄(4 MiB 경계가 글자 한가운데) │ B │ 아직 쓰는 중인 C(줄바꿈 없음)
+  const big = JSON.stringify({ type: 'user', x: '한'.repeat(1_500_000) })
+  const C = line('c', 'claude-opus-5-5', { input_tokens: 1_000_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 })
+  const file = [A, big, line('b', 'claude-opus-5-5', { input_tokens: 200_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 1_000_000, output_tokens: 20_000 }), C].join(String.fromCharCode(10))
+  engine(on, { file })
+  await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'fold-week' })
-  expect((await ui.find({ type: 'Text', text: /^▸ 요일별 사용량$/ }))?.text).toBe('▸ 요일별 사용량')
-  expect((await ui.find({ type: 'Text', text: /^이번 주 2\.3K/ }))?.text).toBe('이번 주 2.3K')
-  expect(await ui.find({ type: 'Text', text: /^모델별 비중$/ })).toBeFalsy()
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'refresh' })
+  // A $0.80 + B $1.40. 긴 줄을 건너뛰며 자리가 어긋나면 B를 놓치고, C를 미리 세면 $6.20이 된다.
+  expect(await text(ui, /^\$2\.20$/)).toBe('$2.20')
   await ui.unmount()
 })

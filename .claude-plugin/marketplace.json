@@ -9,7 +9,7 @@
       "name": "work-board",
       "source": "./work-board",
       "description": "Claude 작업 진행과 한도 · 요일별 사용량을 보여 주는 패널",
-      "version": "0.4.0"
+      "version": "0.5.0"
     }
   ]
 }

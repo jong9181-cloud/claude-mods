@@ -1,6 +1,6 @@
 {
   "name": "work-board",
-  "version":"0.6.3",
+  "version":"0.7.0",
   "description":"Claude 작업 진행, 한도 소진 예측, 모델별 사용량(API 환산), 하위 에이전트·백그라운드 작업, 입력창 위 HUD 한 줄",
   "author": {
     "name": "jong9181-cloud"

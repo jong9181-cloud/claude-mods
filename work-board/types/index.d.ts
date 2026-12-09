@@ -8,7 +8,18 @@ export type TurnTok = { at: number; input: number; cache: number; output: number
  * 하루치 사용량: 입력, 캐시 쓰기, 캐시 읽기, 출력 토큰,
  * m은 모델 계열별 토큰, c는 API 가격으로 환산한 달러, mc는 모델 계열별 달러
  */
-export type DayUse = { in: number; cw: number; cr: number; out: number; m: Record<string, number>; c: number; mc: Record<string, number> }
+export type DayUse = {
+  in: number
+  cw: number
+  cr: number
+  out: number
+  m: Record<string, number>
+  c: number
+  mc: Record<string, number>
+  /** 프로젝트 키별 달러와 토큰(키는 작업 폴더, 폴더 없는 세션은 's:<세션 id>') */
+  p?: Record<string, number>
+  pt?: Record<string, number>
+}
 export type Limit = { kind: string; pct: number; resetsAt?: string }
 export type Snapshot = { costUsd?: number; contextPct?: number; limits: Limit[]; at: number }
 /** 한도 소진 예측: rate는 시간당 %p, eta는 100%에 닿는 시각, peak는 초기화 때 예상 %, isNew는 아직 재는 중 */
@@ -22,6 +33,8 @@ export type WeekView = 'this' | 'last' | 'avg'
 export type Metric = 'cost' | 'tokens'
 /** 모델별 비중을 막대로 볼지 도넛으로 볼지 */
 export type ShareView = 'bar' | 'donut'
+/** 비중을 모델별로 나눌지 프로젝트별로 나눌지 */
+export type ShareBy = 'model' | 'project'
 /** 하위 에이전트 상태: 실행 중, 기다리는 중, 끝, 실패, 멈춤 */
 export type AgentState = 'run' | 'wait' | 'done' | 'fail' | 'stop'
 /** 이번 세션의 하위 에이전트 한 개. tokens는 요청마다 읽고 쓴 토큰의 합, usd는 엔진이 매긴 API 환산 비용 */
@@ -64,6 +77,13 @@ declare module 'claude-code' {
       week: WeekView
       metric: Metric
       shareView: ShareView
+      shareBy: ShareBy
+      /** 요일별 막대를 이 프로젝트만으로 거를 때 그 키 */
+      projFilter: string
+      /** 프로젝트 키 → 이름. 세션 제목은 't:<세션 id>' */
+      projNames: Shaped<Record<string, string>>
+      /** 이 세션의 프로젝트 키 */
+      curProj: string
       hudOn: boolean
       folded: Shaped<string[]>
       agents: Shaped<AgentRow[]>

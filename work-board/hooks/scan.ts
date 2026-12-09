@@ -5,7 +5,7 @@ import { costOf, DAY_MS, family, localDay, STORE } from './util'
 
 /** 읽은 결과를 화면 상태로 넘기는 곳(register.tsx가 채운다) */
 export type ScanSink = {
-  setDays: (days: Record<string, DayUse>) => Promise<void>
+  setDays: (days: Record<string, DayUse>, names: Record<string, string>) => Promise<void>
   setScan: (fn: (s: ScanState) => ScanState) => Promise<void>
 }
 const noSink: ScanSink = { setDays: async () => undefined, setScan: async () => undefined }
@@ -28,7 +28,31 @@ const KEYS_KEEP_MS = 2 * DAY_MS
 
 /** off는 다음에 읽을 줄의 시작(바이트), isSkipping은 4 MiB보다 긴 줄을 건너뛰는 중 */
 type FileMark = { off: number; keys: string[]; at: number; isSkipping?: boolean }
-type Hist = { files: Record<string, FileMark>; days: Record<string, DayUse> }
+/** names는 프로젝트 키 → 보이는 이름(폴더 이름, 폴더 없는 세션은 세션 제목) */
+type Hist = { files: Record<string, FileMark>; days: Record<string, DayUse>; names?: Record<string, string> }
+
+/**
+ * 사용량을 묶을 프로젝트 키. 작업 폴더(cwd) 기준이고, 워크트리는 원래 저장소로 묶는다.
+ * 폴더 없이 연 세션(앱이 세션마다 만든 임시 폴더)은 세션마다 따로 센다: 's:<세션 id>'.
+ */
+export function projectKey(cwd: string | undefined, sessionId: string | undefined): string | undefined {
+  if (!cwd) return undefined
+  if (/scratch-workspaces[\\/]/i.test(cwd)) return sessionId ? `s:${sessionId}` : undefined
+  let p = repoPath(cwd)
+  if (/^[a-z]:/i.test(p)) p = p.toLowerCase()
+  return p || undefined
+}
+
+/** 경로를 /로 맞추고, 워크트리면 원래 저장소 경로로 */
+function repoPath(cwd: string): string {
+  return cwd.replace(/\\/g, '/').replace(/\/\.claude\/worktrees\/.*$/i, '').replace(/\/+$/, '')
+}
+
+/** 폴더 경로의 마지막 이름(워크트리는 원래 저장소 이름) */
+export function folderName(cwd: string): string {
+  const p = repoPath(cwd)
+  return p.slice(p.lastIndexOf('/') + 1) || p
+}
 export type Sample = { t: number; p: number }
 
 export const mem: {
@@ -152,9 +176,9 @@ export async function claimLock($: EngineInterface, now: number): Promise<boolea
 async function loadHist($: EngineInterface): Promise<Hist> {
   if (!mem.hist) {
     const saved = await getVersioned($, STORE.hist)
-    mem.hist = isHist(saved.value) ? saved.value : { files: {}, days: {} }
+    mem.hist = isHist(saved.value) ? saved.value : { files: {}, days: {}, names: {} }
     mem.histVersion = saved.version
-    await mem.sink.setDays({ ...mem.hist.days })
+    await mem.sink.setDays({ ...mem.hist.days }, { ...mem.hist.names })
     // 예전 버전이 남긴 기록은 지운다(저장 공간이 모든 키 합쳐 4 MiB로 제한된다).
     for (const k of STORE.oldHist) await $.store.delete(k).catch(() => undefined)
   }
@@ -181,7 +205,7 @@ export async function follow($: EngineInterface, now: number): Promise<void> {
   mem.isFollowing = true
   if (!isNew || !isHist(saved.value)) return
   mem.histVersion = saved.version
-  await mem.sink.setDays({ ...saved.value.days })
+  await mem.sink.setDays({ ...saved.value.days }, { ...saved.value.names })
 }
 
 // ── 읽기 ──────────────────────────────────────────────
@@ -249,10 +273,25 @@ type Line = {
   type?: string
   timestamp?: string
   requestId?: string
+  cwd?: string
+  sessionId?: string
+  customTitle?: string
   message?: { id?: string; model?: string; usage?: Record<string, unknown> }
 }
 
 function addLine(hist: Hist, mark: FileMark, line: string, since: string): void {
+  // 세션 제목 줄(짧다): 폴더 없는 세션의 이름으로 쓴다. 제목은 바뀔 수 있어 마지막 것을 쓴다.
+  if (line.length < 2048 && line.indexOf('"custom-title"') >= 0) {
+    try {
+      const t = JSON.parse(line) as Line
+      if (t.type === 'custom-title' && typeof t.customTitle === 'string' && t.customTitle.trim() && t.sessionId) {
+        hist.names = { ...hist.names, [`t:${t.sessionId}`]: t.customTitle.trim().slice(0, 80) }
+      }
+    } catch {
+      // 깨진 줄은 건너뛴다
+    }
+    return
+  }
   if (line.indexOf('"usage"') < 0 || line.indexOf('"assistant"') < 0) return
   let d: Line
   try {
@@ -286,7 +325,24 @@ function addLine(hist: Hist, mark: FileMark, line: string, since: string): void 
     m[fam] = (m[fam] ?? 0) + input + cw + cr + out
     mc[fam] = (mc[fam] ?? 0) + usd
   }
-  hist.days[day] = { in: cur.in + input, cw: cur.cw + cw, cr: cur.cr + cr, out: cur.out + out, m, c: cur.c + usd, mc }
+  // 프로젝트별: 작업 폴더 기준(폴더 없는 세션은 세션마다)
+  const pk = projectKey(d.cwd, d.sessionId)
+  let p = cur.p
+  let pt = cur.pt
+  if (pk) {
+    p = { ...p, [pk]: (p?.[pk] ?? 0) + usd }
+    pt = { ...pt, [pk]: (pt?.[pk] ?? 0) + input + cw + cr + out }
+    if (!pk.startsWith('s:') && !hist.names?.[pk]) hist.names = { ...hist.names, [pk]: folderName(d.cwd!) }
+  }
+  hist.days[day] = { in: cur.in + input, cw: cur.cw + cw, cr: cur.cr + cr, out: cur.out + out, m, c: cur.c + usd, mc, p, pt }
+}
+
+/** 남은 날짜에 더는 나오지 않는 프로젝트의 이름은 지운다(세션 제목은 그 세션이 남아 있는 동안 둔다). */
+function pruneNames(hist: Hist): void {
+  if (!hist.names) return
+  const live = new Set<string>()
+  for (const u of Object.values(hist.days)) for (const k of Object.keys(u.p ?? {})) live.add(k.startsWith('s:') ? `t:${k.slice(2)}` : k)
+  for (const k of Object.keys(hist.names)) if (!live.has(k)) delete hist.names[k]
 }
 
 /** 문자열의 UTF-8 바이트 수 */
@@ -372,8 +428,9 @@ export async function scanStep($: EngineInterface, chunks: number, now: number):
   }
   if (touched) {
     for (const day of Object.keys(hist.days)) if (day < since) delete hist.days[day]
+    if (mem.queue.length === 0) pruneNames(hist)
     mem.isDirty = true
-    await mem.sink.setDays({ ...hist.days })
+    await mem.sink.setDays({ ...hist.days }, { ...hist.names })
   }
   await flushHist($, now, mem.queue.length === 0)
 }

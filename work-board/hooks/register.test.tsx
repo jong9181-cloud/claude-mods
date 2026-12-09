@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
+import { projectKey } from './scan'
 import { cellWidth, costOf } from './util'
 
 const NOW = Date.parse('2026-12-09T12:00:00Z')
@@ -90,8 +91,8 @@ type Spy = { reads: number; stats: number; opened: string[]; sets: { key: string
 function engine(on: any, o: Opts = {}): Spy {
   const spy: Spy = { reads: 0, stats: 0, opened: [], sets: [] }
   const bytes = utf8(o.file ?? FILE)
-  const stored: Record<string, unknown> = { 'burn-1': o.burn, 'scan-lock-1': o.lock, 'hist-3': o.hist }
-  const versions: Record<string, number> = { 'scan-lock-1': o.lock ? 5 : 0, 'hist-3': o.hist ? 7 : 0 }
+  const stored: Record<string, unknown> = { 'burn-1': o.burn, 'scan-lock-1': o.lock, 'hist-4': o.hist }
+  const versions: Record<string, number> = { 'scan-lock-1': o.lock ? 5 : 0, 'hist-4': o.hist ? 7 : 0 }
   on('command.register', () => ({ value: { command: 'board' } }))
   on('ui.open', (_: unknown, e: { id: string }) => {
     spy.opened.push(e.id)
@@ -314,7 +315,7 @@ test('while another session holds the lock, this one only follows its results', 
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(spy.reads).toBe(0)
-  expect(spy.sets.some(s => s.key === 'hist-3')).toBe(false)
+  expect(spy.sets.some(s => s.key === 'hist-4')).toBe(false)
   expect(await text(ui, /다른 세션이 읽은 기록/)).toBe('다른 세션이 읽은 기록')
   await ui.unmount()
 })
@@ -322,7 +323,7 @@ test('while another session holds the lock, this one only follows its results', 
 test('marks for deleted transcripts are dropped from the store', async ($, on) => {
   const spy = engine(on, { hist: { files: { '/gone/old.jsonl': { off: 10, keys: ['x'], at: NOW - 9 * 86_400_000 } }, days: {} } })
   await start($)
-  const last = [...spy.sets].reverse().find(s => s.key === 'hist-3')
+  const last = [...spy.sets].reverse().find(s => s.key === 'hist-4')
   expect(last).toBeTruthy()
   expect(Object.keys(last!.value.files).some((p: string) => p.includes('gone'))).toBe(false)
   expect(Object.keys(last!.value.files).some((p: string) => p.endsWith('s1.jsonl'))).toBe(true)
@@ -689,4 +690,78 @@ test('model share switches between a bar and a donut, and remembers it', async (
   expect(await term.find({ key: 'sv-donut' })).toBeFalsy()
   expect(await text(term, /^65% · /)).toBe('65% · $2.20')
   await term.unmount()
+})
+
+// ── 프로젝트별 ──
+
+/** Windows 경로: /를 역슬래시로 */
+const win = (p: string) => p.split('/').join(String.fromCharCode(92))
+
+test('project keys follow the folder, fold worktrees into their repo, and split folderless sessions', () => {
+  expect(projectKey(win('C:/Work/App'), 's1')).toBe('c:/work/app')
+  expect(projectKey(win('C:/Work/App/.claude/worktrees/fix-1'), 's2')).toBe('c:/work/app')
+  expect(projectKey('/home/u/app/', 's3')).toBe('/home/u/app')
+  expect(projectKey(win('C:/Users/u/AppData/Local/Claude/scratch-workspaces/a/b/scratch-1'), 'sx')).toBe('s:sx')
+  expect(projectKey(undefined, 's1')).toBe(undefined)
+})
+
+const SCRATCH = win('C:/Users/u/AppData/Local/Claude/scratch-workspaces/a/b/scratch-1')
+const pline = (id: string, model: string, cwd: string, sessionId: string, usage: Record<string, unknown>) =>
+  JSON.stringify({ type: 'assistant', timestamp: new Date(NOW - H).toISOString(), requestId: `req_${id}`, cwd, sessionId, message: { id: `msg_${id}`, model, usage } })
+const PFILE =
+  [
+    pline('a', 'claude-opus-5-5', win('C:/Work/App'), 's1', { input_tokens: 100_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 1_000_000, output_tokens: 10_000 }),
+    pline('b', 'claude-opus-5-5', win('C:/Work/App/.claude/worktrees/x'), 's2', { input_tokens: 200_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 1_000_000, output_tokens: 20_000 }),
+    JSON.stringify({ type: 'custom-title', customTitle: '옛 제목', sessionId: 'sx' }),
+    pline('c', 'claude-sonnet-5-5', SCRATCH, 'sx', {
+      input_tokens: 100_000,
+      cache_creation_input_tokens: 100_000,
+      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 100_000 },
+      cache_read_input_tokens: 0,
+      output_tokens: 0,
+      speed: 'fast',
+    }),
+    JSON.stringify({ type: 'custom-title', customTitle: '푸시 알림 고치기', sessionId: 'sx' }),
+  ].join('\n') + '\n'
+
+test('usage splits by project, a project can filter the week, and the session card shows its own project', async ($, on) => {
+  const spy = engine(on, { file: PFILE })
+  on('session.id', () => ({ value: 'sx' }))
+  await $.session.start({ cwd: SCRATCH, surface: 'desktop', isInteractive: true })
+  await $.turn.complete({
+    reason: 'answer',
+    answer: '',
+    text: '',
+    turnId: 't1',
+    usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 99000, cache_creation_input_tokens: 0, model: 'x' },
+  } as never)
+  await $.command.run({ command: 'board', args: 'refresh' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^\$3\.40$/)).toBeTruthy()
+  await ui.press({ key: 'sb-project' })
+  expect(spy.sets.find(s => s.key === 'shareby-1')?.value).toBe('project')
+  // 워크트리는 저장소로 묶이고, 폴더 없는 세션은 마지막 세션 제목으로 보인다.
+  expect(await text(ui, /^App$/)).toBeTruthy()
+  expect(await text(ui, /^65% · /)).toBe('65% · $2.20')
+  expect(await text(ui, /^임시 · 푸시 알림 고치기$/)).toBeTruthy()
+  expect(await text(ui, /^35% · /)).toBe('35% · $1.20')
+  const shareSvg = (await ui.findAll({ type: 'Svg' })).find(n => String(n.props.alt).startsWith('프로젝트별 비중'))
+  expect(String(shareSvg?.props.alt)).toContain('App 65%')
+  // 이번 세션 카드: 이 세션(폴더 없음)의 이번 주 몫
+  expect(await text(ui, /이 세션\(폴더 없음\)/)).toContain('이번 주 $1.20 · 오늘 $1.20 · 전체의 35%')
+  // 프로젝트를 누르면 막대와 합계가 그 프로젝트만
+  await ui.press({ key: 'pj-0' })
+  expect(await text(ui, /^\$2\.20$/)).toBeTruthy()
+  expect(await text(ui, /^App만 · 이번 주/)).toBeTruthy()
+  await ui.press({ key: 'pj-all' })
+  expect(await text(ui, /^\$3\.40$/)).toBeTruthy()
+  // 모델로 돌아가면 거르기도 풀린다
+  await ui.press({ key: 'pj-1' })
+  await ui.press({ key: 'sb-model' })
+  expect(await text(ui, /^\$3\.40$/)).toBeTruthy()
+  expect(await text(ui, /만 · 이번 주/)).toBeFalsy()
+  await ui.unmount()
+  const saved = [...spy.sets].reverse().find(s => s.key === 'hist-4')!.value
+  expect(saved.names['c:/work/app']).toBe('App')
+  expect(saved.names['t:sx']).toBe('푸시 알림 고치기')
 })

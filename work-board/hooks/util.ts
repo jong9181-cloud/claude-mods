@@ -2,12 +2,14 @@ import type { DayUse } from '../types'
 
 // 세션을 넘어 남기는 값($.store 키)
 export const STORE = {
-  hist: 'hist-3',
-  oldHist: ['hist-1', 'hist-2'],
+  hist: 'hist-4',
+  oldHist: ['hist-1', 'hist-2', 'hist-3'],
   burn: 'burn-1',
   lock: 'scan-lock-1',
   hud: 'hud-1',
-  metric: 'metric-1', share: 'share-1',
+  metric: 'metric-1',
+  share: 'share-1',
+  shareBy: 'shareby-1',
 } as const
 
 export const PANE = 'work-board'
@@ -27,6 +29,19 @@ export const C_DONE = '#1D9E75'
 export const LEVEL_TEXT = { ok: undefined, warn: 'warning', danger: 'error' } as const
 export const LEVEL_HEX = { ok: '#7F77DD', warn: '#E0A33B', danger: '#E5534B' } as const
 export const MODEL_COLOR: Record<string, string> = { Fable: '#D4537E', Opus: '#7F77DD', Sonnet: '#1D9E75', Haiku: '#E0A33B', 기타: '#888780' }
+
+/** 프로젝트 비중 색: 많이 쓴 순서대로, 마지막은 나머지 */
+export const PROJ_COLORS = ['#378ADD', '#D85A30', '#639922', '#BA7517', '#993556']
+export const PROJ_REST = '#888780'
+
+/** 프로젝트 키의 보이는 이름. 폴더 없는 세션은 '임시 · 세션 제목'(제목이 없으면 처음 쓴 날) */
+export function projLabel(key: string, names: Record<string, string>, firstDay?: string): string {
+  if (key.startsWith('s:')) {
+    const t = names[`t:${key.slice(2)}`]
+    return t ? `임시 · ${t}` : `임시 세션${firstDay ? ` · ${firstDay.slice(5).replace('-', '/')}` : ''}`
+  }
+  return names[key] ?? key.slice(key.lastIndexOf('/') + 1)
+}
 export const MODEL_ORDER = ['Fable', 'Opus', 'Sonnet', 'Haiku', '기타']
 
 export type Level = 'ok' | 'warn' | 'danger'

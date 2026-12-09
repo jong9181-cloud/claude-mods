@@ -1,12 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentGone, AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, ShareView, Snapshot, TurnTok, WeekView } from '../types'
+import type { AgentGone, AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, ShareBy, ShareView, Snapshot, TurnTok, WeekView } from '../types'
 import { addGone, bgOf, doneKey, isBusy, isLive, mergeAgents, NO_GONE, reportState, type WfTag } from './agents'
 import { renderHud } from './hud'
 import { readEnv, readLimits } from './limits'
 import { renderMainPane, renderPlanPane, type PaneActions, type PlanActions } from './pane'
-import { claimLock, exclusive, follow, mem, planScan, resetMem, scanStep, type ScanSink } from './scan'
+import { claimLock, exclusive, follow, mem, planScan, projectKey, resetMem, scanStep, type ScanSink } from './scan'
 import { PANE, PLAN_PANE, STORE } from './util'
 
 // 화면이 읽는 값. 세션 동안 유지되고, 바뀌면 읽는 화면만 다시 그린다.
@@ -14,7 +14,7 @@ import { PANE, PLAN_PANE, STORE } from './util'
 const plan = atom({ plugin: 'work-board', key: 'plan' } as const, [] as PlanItem[], { shape: 'plan-1' })
 const doneLog = atom({ plugin: 'work-board', key: 'doneLog' } as const, [] as DoneStep[], { shape: 'done-1' })
 const turns = atom({ plugin: 'work-board', key: 'turns' } as const, [] as TurnTok[], { shape: 'turns-2' })
-const usage = atom({ plugin: 'work-board', key: 'usage' } as const, {} as Record<string, DayUse>, { shape: 'usage-3' })
+const usage = atom({ plugin: 'work-board', key: 'usage' } as const, {} as Record<string, DayUse>, { shape: 'usage-4' })
 const scanState = atom({ plugin: 'work-board', key: 'scanState' } as const, { busy: false, files: 0, done: 0, role: 'scan' } as ScanState, { shape: 'scan-2' })
 const snap = atom({ plugin: 'work-board', key: 'snap' } as const, null as Snapshot | null, { shape: 'snap-3' })
 const forecast = atom({ plugin: 'work-board', key: 'forecast' } as const, {} as Record<string, Forecast>, { shape: 'fc-2' })
@@ -22,6 +22,10 @@ const env = atom({ plugin: 'work-board', key: 'env' } as const, {} as Env, { sha
 const week = atom({ plugin: 'work-board', key: 'week' } as const, 'this' as WeekView)
 const metric = atom({ plugin: 'work-board', key: 'metric' } as const, 'cost' as Metric)
 const shareView = atom({ plugin: 'work-board', key: 'shareView' } as const, 'bar' as ShareView)
+const shareBy = atom({ plugin: 'work-board', key: 'shareBy' } as const, 'model' as ShareBy)
+const projFilter = atom({ plugin: 'work-board', key: 'projFilter' } as const, '' as string)
+const projNames = atom({ plugin: 'work-board', key: 'projNames' } as const, {} as Record<string, string>, { shape: 'pnames-1' })
+const curProj = atom({ plugin: 'work-board', key: 'curProj' } as const, '' as string)
 const hudOn = atom({ plugin: 'work-board', key: 'hudOn' } as const, true as boolean)
 const folded = atom({ plugin: 'work-board', key: 'folded' } as const, [] as string[], { shape: 'fold-1' })
 const agents = atom({ plugin: 'work-board', key: 'agents' } as const, [] as AgentRow[], { shape: 'agents-1' })
@@ -39,8 +43,9 @@ const pend = { refresh: false }
 
 function makeSink($: EngineInterface): ScanSink {
   return {
-    setDays: async days => {
+    setDays: async (days, names) => {
       await update($, usage, () => days)
+      await update($, projNames, () => names)
     },
     setScan: async fn => {
       await update($, scanState, fn)
@@ -169,6 +174,11 @@ export const register: Register = on => {
     if (typeof savedHud === 'boolean') await update($, hudOn, () => savedHud)
     const savedShare = await $.store.get(STORE.share)
     if (savedShare === 'bar' || savedShare === 'donut') await update($, shareView, () => savedShare)
+    const savedBy = await $.store.get(STORE.shareBy)
+    if (savedBy === 'model' || savedBy === 'project') await update($, shareBy, () => savedBy)
+    const cwd = (e as unknown as { cwd?: string }).cwd ?? (await $.session.cwd().catch(() => undefined))
+    const pk = projectKey(cwd, await $.session.id().catch(() => undefined))
+    await update($, curProj, () => pk ?? '')
     const savedMetric = await $.store.get(STORE.metric)
     if (savedMetric === 'cost' || savedMetric === 'tokens') await update($, metric, () => savedMetric)
     void $.ui.open({ id: PANE, title: '업무판' })
@@ -363,6 +373,14 @@ export const register: Register = on => {
         await update($, shareView, () => v)
         await $.store.set(STORE.share, v)
       },
+      setShareBy: async v => {
+        await update($, shareBy, () => v)
+        if (v === 'model') await update($, projFilter, () => '')
+        await $.store.set(STORE.shareBy, v)
+      },
+      setProjFilter: async k => {
+        await update($, projFilter, f => (f === k ? '' : k))
+      },
       clearAgents: async () => {
         const list = await read($, agents)
         const done = list.filter(r => !isLive(r))
@@ -393,6 +411,10 @@ export const register: Register = on => {
         week: await read($, week),
         metric: await read($, metric),
         shareView: await read($, shareView),
+        shareBy: await read($, shareBy),
+        projFilter: await read($, projFilter),
+        projNames: await read($, projNames),
+        curProj: await read($, curProj),
         hudOn: await read($, hudOn),
         folded: await read($, folded),
         agents: await read($, agents),

@@ -104,7 +104,7 @@ export function donutSvg(parts: { label: string; v: number; color: string }[]): 
   const top = parts.reduce<(typeof parts)[number] | undefined>((m, p) => (!m || p.v > m.v ? p : m), undefined)
   const center = top
     ? `<text x="50" y="50" text-anchor="middle" font-size="17" font-weight="600" fill="${top.color}" font-family="system-ui, sans-serif">${Math.round((100 * top.v) / sum)}%</text>` +
-      `<text x="50" y="65" text-anchor="middle" font-size="10" fill="${C_GHOST}" font-family="system-ui, sans-serif">${esc(top.label)}</text>`
+      `<text x="50" y="65" text-anchor="middle" font-size="10" fill="${C_GHOST}" font-family="system-ui, sans-serif">${esc(top.label.length > 8 ? `${top.label.slice(0, 7)}…` : top.label)}</text>`
     : ''
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">` +

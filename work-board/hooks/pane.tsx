@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 
-import type { AgentGone, AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, ShareView, Snapshot, TurnTok, WeekView } from '../types'
+import type { AgentGone, AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, ShareBy, ShareView, Snapshot, TurnTok, WeekView } from '../types'
 import { BG_NAME, doneKey, elapsedText, isLive, modelTotals, RECENT_MS, treeOf } from './agents'
 import { forecastText } from './limits'
 import { barsSvg, donutSvg, meterSvg, shareSvg, textMeter, type Bar } from './svg'
@@ -26,6 +26,9 @@ import {
   MODEL_ORDER,
   modelLabel,
   PLAN_PANE,
+  PROJ_COLORS,
+  PROJ_REST,
+  projLabel,
   spanText,
   total,
   usd,
@@ -39,6 +42,9 @@ export type PaneActions = {
   setHud: (isOn: boolean) => Promise<void>
   setMetric: (m: Metric) => Promise<void>
   setShareView: (v: ShareView) => Promise<void>
+  setShareBy: (v: ShareBy) => Promise<void>
+  /** 같은 키를 다시 누르면 거르기를 푼다 */
+  setProjFilter: (key: string) => Promise<void>
   setWeek: (v: WeekView) => Promise<void>
   toggleFold: (id: string) => Promise<void>
   clearAgents: () => Promise<void>
@@ -57,6 +63,10 @@ export type PaneData = {
   week: WeekView
   metric: Metric
   shareView: ShareView
+  shareBy: ShareBy
+  projFilter: string
+  projNames: Record<string, string>
+  curProj: string
   hudOn: boolean
   folded: string[]
   agents: AgentRow[]
@@ -240,11 +250,16 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   }
   const width = e.props.bodyColumns ?? 40
   const { now, plan: steps, turns: tlist, usage: days, scanState: sc, snap: s, forecast: fc, env: ev, week: view, metric: mt, shareView: sv, hudOn: isHudOn, folded: foldedList, agents: arows, agentsGone: gone, bg } = d
+  const { shareBy: sb, projNames: names, curProj: cp } = d
 
   const limits = [...(s?.limits ?? [])].sort((a, b) => LIMIT_ORDER.indexOf(a.kind) - LIMIT_ORDER.indexOf(b.kind))
   const current = steps.find(p => p.status === 'in_progress')
   const isCost = mt === 'cost'
-  const valueOf = (u: DayUse | undefined) => (isCost ? (u?.c ?? 0) : total(u))
+  const valueAll = (u: DayUse | undefined) => (isCost ? (u?.c ?? 0) : total(u))
+  const projValue = (u: DayUse | undefined, k: string) => (isCost ? (u?.p?.[k] ?? 0) : (u?.pt?.[k] ?? 0))
+  // 프로젝트를 골랐으면 요일별 막대와 합계는 그 프로젝트 몫만 센다(프로젝트로 볼 때만).
+  const pf = sb === 'project' ? d.projFilter : ''
+  const valueOf = (u: DayUse | undefined) => (pf ? projValue(u, pf) : valueAll(u))
   const show = (v: number) => (isCost ? usd(v) : fmt(v))
 
   // 접힌 위젯: 한눈에 보는 두 줄
@@ -252,6 +267,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     const top = limits.reduce<{ kind: string; pct: number } | undefined>((m, x) => (!m || x.pct > m.pct ? x : m), undefined)
     const eta = top ? fc[top.kind]?.eta : undefined
     const today = days[localDay(now)]
+    const valueOf = valueAll
     return (
       <Box flexDirection="column">
         <Text weight="semibold" wrap="truncate-end">
@@ -428,8 +444,31 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     return cnt ? sum / cnt : 0
   }
   const off = view === 'last' ? 1 : 0
+  const weekDays = (o: number, upto: number) => WEEKDAYS.slice(0, upto + 1).map((_, i) => days[dayOf(o, i)])
+  // 보는 범위: 이번 주는 오늘까지, 지난주는 7일, 4주 평균은 지난 4주
+  const scope: (DayUse | undefined)[] = view === 'avg' ? [1, 2, 3, 4].flatMap(w => weekDays(w, 6)) : view === 'last' ? weekDays(1, 6) : weekDays(0, todayIdx)
+
+  // 프로젝트 순위(보는 범위에서 많이 쓴 순): 위 5개에 색을 주고 나머지는 하나로 묶는다.
+  const firstDay: Record<string, string> = {}
+  for (const day of Object.keys(days).sort()) for (const k of Object.keys(days[day]?.p ?? {})) firstDay[k] ??= day
+  const projSum: Record<string, number> = {}
+  let scopeAll = 0
+  for (const u of scope) {
+    if (!u) continue
+    scopeAll += valueAll(u)
+    for (const k of Object.keys((isCost ? u.p : u.pt) ?? {})) projSum[k] = (projSum[k] ?? 0) + projValue(u, k)
+  }
+  const ranked = Object.keys(projSum)
+    .filter(k => projSum[k]! > 0)
+    .sort((a, b) => projSum[b]! - projSum[a]!)
+  if (pf && !ranked.includes(pf)) ranked.unshift(pf)
+  const topKeys = ranked.slice(0, PROJ_COLORS.length)
+  const projColor = (k: string) => PROJ_COLORS[topKeys.indexOf(k)] ?? PROJ_REST
+  const nameOf = (k: string) => projLabel(k, names, firstDay[k])
+
   const partsOf = (u: DayUse | undefined, isToday: boolean): Bar['parts'] => {
     if (!u) return []
+    if (pf) return [{ v: projValue(u, pf), color: projColor(pf), opacity: isToday ? 1 : 0.85 }]
     if (isCost) return MODEL_ORDER.filter(k => (u.mc?.[k] ?? 0) > 0).map(k => ({ v: u.mc[k]!, color: MODEL_COLOR[k]!, opacity: isToday ? 1 : 0.85 }))
     const c = isToday ? C_TODAY : C_ACCENT
     return [
@@ -440,6 +479,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const tipOf = (key: string, wd: string, u: DayUse | undefined) => {
     const head = `${key.slice(5).replace('-', '/')} (${wd}) · ${show(valueOf(u))}`
     if (!u) return `${head} · 기록 없음`
+    if (pf) return `${head} · ${nameOf(pf)} · 전체 ${show(valueAll(u))}`
     if (isCost) {
       const byModel = MODEL_ORDER.filter(k => (u.mc?.[k] ?? 0) > 0).map(k => `${k} ${usd(u.mc[k]!)}`)
       return `${head} — ${byModel.join(' · ')} · 토큰 ${fmt(total(u))}`
@@ -457,7 +497,6 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     const ghost = valueOf(days[dayOf(off + 1, i)])
     return { parts: partsOf(u, isToday), ghost: ghost || undefined, isEmpty: !u, isMarked: isToday, tip: tipOf(key, wd, u) }
   })
-  const weekDays = (o: number, upto: number) => WEEKDAYS.slice(0, upto + 1).map((_, i) => days[dayOf(o, i)])
   const sumOf = (list: (DayUse | undefined)[]) => list.reduce((a, u) => a + valueOf(u), 0)
   const thisSum = sumOf(weekDays(0, todayIdx))
   const lastSame = sumOf(weekDays(1, todayIdx))
@@ -465,7 +504,6 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const hasHistory = Object.keys(days).length > 0
 
   // 보는 범위의 모델 비중과 캐시 적중률
-  const scope: (DayUse | undefined)[] = view === 'avg' ? [1, 2, 3, 4].flatMap(w => weekDays(w, 6)) : view === 'last' ? weekDays(1, 6) : weekDays(0, todayIdx)
   const models: Record<string, number> = {}
   let inAll = 0
   let crAll = 0
@@ -476,18 +514,42 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     crAll += u.cr
   }
   const modelParts = MODEL_ORDER.filter(k => (models[k] ?? 0) > 0).map(k => ({ label: k, v: models[k]!, color: MODEL_COLOR[k]! }))
-  const modelSum = modelParts.reduce((a, p) => a + p.v, 0)
   const hitRate = inAll > 0 ? Math.round((100 * crAll) / inAll) : undefined
-  const shareAlt = `모델별 비중: ${modelParts.map(p => `${p.label} ${Math.round((100 * p.v) / modelSum)}%`).join(', ')}`
-  const shareRow = (p: (typeof modelParts)[number]) => (
-    <Box key={`mp-${p.label}`} flexDirection="row" gap="xs" alignItems="center">
-      <Text color={p.color}>●</Text>
-      <Text size="caption">{p.label}</Text>
+
+  // 프로젝트 비중: 위 5개 + 나머지(다른 프로젝트와 작업 폴더를 모르는 기록)
+  type SharePart = { label: string; v: number; color: string; key?: string }
+  const topSum = topKeys.reduce((a, k) => a + (projSum[k] ?? 0), 0)
+  const projParts: SharePart[] = topKeys.filter(k => (projSum[k] ?? 0) > 0).map(k => ({ key: k, label: nameOf(k), v: projSum[k]!, color: projColor(k) }))
+  if (scopeAll - topSum > scopeAll * 0.005) projParts.push({ label: ranked.length > topKeys.length ? `그 밖의 ${ranked.length - topKeys.length}곳` : '그 밖', v: scopeAll - topSum, color: PROJ_REST })
+  const isProj = sb === 'project'
+  const shareParts: SharePart[] = isProj ? projParts : modelParts
+  const shareSum = shareParts.reduce((a, p) => a + p.v, 0) || 1
+  const shareAlt = `${isProj ? '프로젝트' : '모델'}별 비중: ${shareParts.map(p => `${p.label} ${Math.round((100 * p.v) / shareSum)}%`).join(', ')}`
+  const shareRow = (p: SharePart, i: number) => {
+    const isOn = p.key !== undefined && p.key === pf
+    const pct = (
       <Text size="caption" color="inactive" tabular>
-        {Math.round((100 * p.v) / modelSum)}% · {show(p.v)}
+        {Math.round((100 * p.v) / shareSum)}% · {show(p.v)}
       </Text>
-    </Box>
-  )
+    )
+    return (
+      <Box key={`mp-${i}`} flexDirection="row" gap="xs" alignItems="center" flexShrink={1}>
+        <Text color={p.color}>{isOn ? '◉' : '●'}</Text>
+        {p.key !== undefined ? (
+          <Button key={`pj-${i}`} plain onPress={() => act.setProjFilter(p.key!)}>
+            <Text size="caption" weight={isOn ? 'semibold' : 'regular'} underline={isOn} wrap="truncate-end">
+              {p.label}
+            </Text>
+          </Button>
+        ) : (
+          <Text size="caption" wrap="truncate-end">
+            {p.label}
+          </Text>
+        )}
+        {pct}
+      </Box>
+    )
+  }
 
   let headline: string
   let sub: string
@@ -501,11 +563,14 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     headline = show(WEEKDAYS.reduce((a, _, i) => a + avgOf(i), 0) / 7)
     sub = '지난 4주 하루 평균'
   }
+  if (pf) sub = `${nameOf(pf)}만 · ${sub}`
   const maxBar = Math.max(...bars.map(x => x.parts.reduce((a, p) => a + p.v, 0)), 1e-9)
   const legend =
     view === 'avg'
       ? '지난 4주 같은 요일의 평균'
-      : isCost
+      : pf
+        ? '고른 프로젝트 몫만, 점선은 그 전 주 같은 요일'
+        : isCost
         ? '색은 모델, 점선은 그 전 주 같은 요일'
         : '진한 부분은 새 입력·출력, 옅은 부분은 캐시 읽기, 점선은 그 전 주'
 
@@ -568,13 +633,16 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
             })}
           </Box>
         )}
-        {modelParts.length > 0 && (
+        {(shareParts.length > 0 || isProj) && (
           <Box flexDirection="column" gap="xs">
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-              <Box flexDirection="row" gap="sm" alignItems="center">
+              <Box flexDirection="row" gap="sm" alignItems="center" flexWrap="wrap">
                 <Text size="caption" weight="medium">
-                  모델별 비중
+                  비중
                 </Text>
+                {seg('sb', sb, 'model' as ShareBy, '모델', act.setShareBy)}
+                {seg('sb', sb, 'project' as ShareBy, '프로젝트', act.setShareBy)}
+                {isGui && <Text size="caption" color="inactive">|</Text>}
                 {isGui && seg('sv', sv, 'bar' as ShareView, '막대', act.setShareView)}
                 {isGui && seg('sv', sv, 'donut' as ShareView, '도넛', act.setShareView)}
               </Box>
@@ -586,17 +654,35 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
             </Box>
             {isGui && sv === 'donut' ? (
               <Box flexDirection="row" gap="lg" alignItems="center">
-                {svg(donutSvg(modelParts), shareAlt, 100, true, 100)}
+                {svg(donutSvg(shareParts), shareAlt, 100, true, 100)}
                 <Box flexDirection="column" gap="xs" flexShrink={1}>
-                  {modelParts.map(shareRow)}
+                  {shareParts.map(shareRow)}
                 </Box>
               </Box>
             ) : (
               <Box flexDirection="column" gap="xs">
-                {isGui && svg(shareSvg(modelParts), shareAlt, 10, true)}
-                <Box flexDirection="row" gap="md" flexWrap="wrap">
-                  {modelParts.map(shareRow)}
+                {isGui && shareParts.length > 0 && svg(shareSvg(shareParts), shareAlt, 10, true)}
+                <Box flexDirection={isProj ? 'column' : 'row'} gap={isProj ? 'xs' : 'md'} flexWrap="wrap">
+                  {shareParts.map(shareRow)}
                 </Box>
+              </Box>
+            )}
+            {isProj && (
+              <Box flexDirection="row" gap="sm" alignItems="center" flexWrap="wrap">
+                <Text size="caption" color="inactive" wrap="wrap">
+                  {shareParts.length === 0
+                    ? '프로젝트별 기록을 모으는 중이에요.'
+                    : pf
+                      ? `${nameOf(pf)}만 막대에 보여요.`
+                      : '이름을 누르면 그 프로젝트만 막대로 봐요. 폴더 없이 연 세션은 세션마다 따로 셉니다.'}
+                </Text>
+                {pf && (
+                  <Button key="pj-all" plain onPress={() => act.setProjFilter(pf)}>
+                    <Text size="caption" color="suggestion">
+                      전체 보기
+                    </Text>
+                  </Button>
+                )}
               </Box>
             )}
           </Box>
@@ -635,6 +721,12 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
       : s?.costUsd !== undefined && agentUsd > 0
         ? `메인 ${usd(Math.max(0, s.costUsd - agentUsd))} + 하위 에이전트 ${agentN}개 ${usd(agentUsd)} · 에이전트 토큰 ${fmt(agentTok)}(위 합계와 별도)`
         : `하위 에이전트 ${agentN}개 · 토큰 ${fmt(agentTok)}(위 합계와 별도)`
+  // 이 세션이 속한 프로젝트의 이번 주 합계(폴더 없이 연 세션은 이 세션 자체)
+  const cpWeek = cp ? weekDays(0, todayIdx).reduce((a, u) => a + projValue(u, cp), 0) : 0
+  const cpLine =
+    cpWeek > 0
+      ? `${cp.startsWith('s:') ? '이 세션(폴더 없음)' : `이 프로젝트(${nameOf(cp)})`} 이번 주 ${show(cpWeek)} · 오늘 ${show(projValue(days[localDay(now)], cp))}${scopeAll > 0 && view === 'this' ? ` · 전체의 ${Math.round((100 * cpWeek) / scopeAll)}%` : ''}`
+      : undefined
   const sessionRight = [model, `${tlist.length}턴`, s?.costUsd !== undefined ? usd(s.costUsd) : undefined].filter(Boolean).join(' · ')
   const sessionCard =
     tlist.length > 0
@@ -658,6 +750,11 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
             {agentSplit && (
               <Text size="caption" color="inactive" tabular wrap="wrap">
                 {agentSplit}
+              </Text>
+            )}
+            {cpLine && (
+              <Text size="caption" color="inactive" tabular wrap="wrap">
+                {cpLine}
               </Text>
             )}
             {isGui &&

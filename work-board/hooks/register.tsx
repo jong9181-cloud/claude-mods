@@ -61,12 +61,12 @@ function makeSink($: EngineInterface): ScanSink {
 async function refreshLimits($: EngineInterface, now: number): Promise<void> {
   const r = await readLimits($, now)
   await update($, snap, () => r.snap)
-  await update($, forecast, () => r.forecast)
+  if (JSON.stringify(r.forecast) !== JSON.stringify(await read($, forecast))) await update($, forecast, () => r.forecast)
 }
 
 async function refreshEnv($: EngineInterface): Promise<void> {
   const v = await readEnv($)
-  await update($, env, () => v)
+  if (JSON.stringify(v) !== JSON.stringify(await read($, env))) await update($, env, () => v)
 }
 
 /** 엔진의 에이전트 목록을 읽어 바뀐 게 있을 때만 화면 상태를 고친다. */
@@ -135,6 +135,10 @@ async function refreshBody($: EngineInterface, now: number, chunks: number, isFo
     mem.followAt = 0
     await follow($, now)
   }
+}
+
+function okStatus(s: unknown): PlanStatus {
+  return s === 'completed' || s === 'in_progress' ? s : 'pending'
 }
 
 async function setHud($: EngineInterface, isOn: boolean): Promise<void> {
@@ -215,7 +219,7 @@ export const register: Register = on => {
       done?: number[]
       start?: number
     }
-    const ok = (s: unknown): PlanStatus => (s === 'completed' || s === 'in_progress' ? s : 'pending')
+    const ok = okStatus
     const before = await read($, plan)
     await update($, plan, list => {
       if (Array.isArray(a.items)) {
@@ -241,6 +245,48 @@ export const register: Register = on => {
     await logDone($, before, await read($, plan))
 
     return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // CLI · VS Code · 클라우드 세션의 할 일 도구도 같은 'Claude 작업'으로 비춘다.
+  on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => {
+    const r = await next(e)
+    const todos = (e as unknown as { todos?: { content?: unknown; status?: unknown }[] }).todos
+    if (r.isError || !Array.isArray(todos)) return r
+    const before = await read($, plan)
+    await update($, plan, () => todos.map(t => ({ content: String(t.content ?? ''), status: okStatus(t.status) })))
+    await logDone($, before, await read($, plan))
+    return r
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: 'TaskCreate' }, async ($, e, next) => {
+    const r = await next(e)
+    const id = (r.result as { task?: { id?: unknown } } | undefined)?.task?.id
+    const subject = (e as unknown as { subject?: unknown }).subject
+    if (r.isError || typeof id !== 'string') return r
+    // 앞선 작업이 모두 끝났으면 새 목록으로 시작한다(끝난 목록이 계속 쌓이지 않게).
+    await update($, plan, list => [
+      ...(list.every(p => p.status === 'completed') ? [] : list.filter(p => p.id !== id)),
+      { id, content: String(subject ?? ''), status: 'pending' as const },
+    ])
+    return r
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: 'TaskUpdate' }, async ($, e, next) => {
+    const r = await next(e)
+    const a = e as unknown as { taskId?: unknown; status?: unknown; subject?: unknown }
+    if (r.isError || (r.result as { success?: boolean } | undefined)?.success === false || typeof a.taskId !== 'string') return r
+    const before = await read($, plan)
+    await update($, plan, list =>
+      a.status === 'deleted'
+        ? list.filter(p => p.id !== a.taskId)
+        : list.map(p =>
+            p.id === a.taskId
+              ? { ...p, status: a.status === undefined ? p.status : okStatus(a.status), content: typeof a.subject === 'string' && a.subject ? a.subject : p.content }
+              : p,
+          ),
+    )
+    await logDone($, before, await read($, plan))
+    return r
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'mcp__ccd_turn__wrap_up' }, async ($, e, next) => {

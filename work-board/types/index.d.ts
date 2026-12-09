@@ -1,5 +1,6 @@
 export type PlanStatus = 'pending' | 'in_progress' | 'completed'
-export type PlanItem = { content: string; status: PlanStatus }
+/** id는 CLI의 TaskCreate가 매긴 작업 번호(데스크톱 앱 계획에는 없다) */
+export type PlanItem = { content: string; status: PlanStatus; id?: string }
 /** 이번 세션에서 끝난 Claude 작업 단계 */
 export type DoneStep = { content: string; at: number }
 /** 한 턴의 토큰: input은 새로 처리한 입력(캐시 쓰기 포함), cache는 캐시에서 읽은 입력 */

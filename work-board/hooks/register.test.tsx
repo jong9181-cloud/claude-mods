@@ -775,3 +775,31 @@ test('a cloud session with a Linux folder is named by its folder, and one keepin
   expect(await text(ui, /^기록 확인 /)).toBeTruthy()
   await ui.unmount()
 })
+
+test('CLI task tools (TodoWrite, TaskCreate, TaskUpdate) drive the Claude work card too', async ($, on) => {
+  // 엔진 흉내의 모든 도구 답(engine 안)보다 먼저 걸어야 이 도구들의 답이 쓰인다.
+  let n = 0
+  on('tool.call', { tool: 'TaskCreate' }, (_: unknown, e: { subject: string }) => ({ result: { task: { id: String(++n), subject: e.subject } } }))
+  on('tool.call', { tool: 'TaskUpdate' }, (_: unknown, e: { taskId: string }) => ({ result: { success: true, taskId: e.taskId, updatedFields: ['status'] } }))
+  on('tool.call', { tool: 'TodoWrite' }, () => ({ result: { oldTodos: [], newTodos: [] } }))
+  engine(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await $.tool.call({ tool: 'TaskCreate', subject: '읽기', description: 'd' } as never)
+  await $.tool.call({ tool: 'TaskCreate', subject: '고치기', description: 'd' } as never)
+  await $.tool.call({ tool: 'TaskCreate', subject: '버릴 일', description: 'd' } as never)
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' } as never)
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '2', status: 'in_progress' } as never)
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '3', status: 'deleted' } as never)
+  expect(await text(ui, /^◐ 고치기$/)).toBeTruthy()
+  expect(await text(ui, /^1\/2$/)).toBeTruthy()
+  // 모두 끝난 뒤 새로 만들면 새 목록
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '2', status: 'completed' } as never)
+  await $.tool.call({ tool: 'TaskCreate', subject: '다음 일', description: 'd' } as never)
+  expect(await text(ui, /^0\/1$/)).toBeTruthy()
+  // TodoWrite는 목록 전체를 바꾼다
+  await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'A', status: 'completed', activeForm: 'a' }, { content: 'B', status: 'in_progress', activeForm: 'b' }] } as never)
+  expect(await text(ui, /^◐ B$/)).toBeTruthy()
+  expect(await text(ui, /^1\/2$/)).toBeTruthy()
+  await ui.unmount()
+})

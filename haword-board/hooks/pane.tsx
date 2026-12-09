@@ -1020,7 +1020,16 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
               : `${agentN > 0 ? `에이전트 ${agentN}개 끝남${agentUsd > 0 ? ` · ${usd(agentUsd)}` : ''}` : ''}${agentN > 0 && bgList.length > 0 ? ' · ' : ''}${bgList.length > 0 ? `백그라운드 ${bgList.length}개` : ''}`}
           </Text>,
         )
-      : undefined
+      : // 아직 없어도 카드는 둔다(기능이 사라진 것처럼 보이지 않게).
+        card(
+          'agents',
+          '에이전트·백그라운드',
+          '없음',
+          <Text size="caption" color="inactive" wrap="wrap">
+            이번 세션에는 아직 하위 에이전트나 백그라운드 작업이 없어요. 생기면 여기에 진행 상황과 비용이 떠요.
+          </Text>,
+          undefined,
+        )
 
   // 시간이 UTC로 나오는데 따로 정하지 않았으면(클라우드 컴퓨터 등) 알려 준다.
   const tzNow = tzOffsetMin(now)

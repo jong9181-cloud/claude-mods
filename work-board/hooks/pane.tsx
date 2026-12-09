@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 
-import type { AgentGone, AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, ShareBy, ShareView, Snapshot, TurnTok, WeekView } from '../types'
+import type { AgentGone, AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, ShareBy, TurnSum, ShareView, Snapshot, TurnTok, WeekView } from '../types'
 import { BG_NAME, doneKey, elapsedText, isLive, modelTotals, RECENT_MS, treeOf } from './agents'
 import { forecastText } from './limits'
 import { barsSvg, donutSvg, meterSvg, shareSvg, textMeter, type Bar } from './svg'
@@ -55,6 +55,7 @@ export type PaneData = {
   plan: PlanItem[]
   doneLog: DoneStep[]
   turns: TurnTok[]
+  turnSum: TurnSum
   usage: Record<string, DayUse>
   scanState: ScanState
   snap: Snapshot | null
@@ -431,15 +432,16 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const todayIdx = weekdayIndex(now)
   const mondayMs = now - todayIdx * DAY_MS
   const dayOf = (weekOffset: number, i: number) => localDay(mondayMs + (i - weekOffset * 7) * DAY_MS)
+  const firstRecord = Object.keys(days).sort()[0] ?? ''
   const avgOf = (i: number) => {
     let sum = 0
     let cnt = 0
     for (let w = 1; w <= 4; w++) {
-      const u = days[dayOf(w, i)]
-      if (u) {
-        sum += valueOf(u)
-        cnt += 1
-      }
+      const key = dayOf(w, i)
+      // 기록이 시작된 뒤의 날은 안 쓴 날도 0으로 센다(쓴 날만 세면 평균이 부풀려진다).
+      if (!firstRecord || key < firstRecord) continue
+      sum += valueOf(days[key])
+      cnt += 1
     }
     return cnt ? sum / cnt : 0
   }
@@ -715,10 +717,13 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
 
   // ── 4. 이번 세션 ──
   const recent = tlist.slice(-24)
-  const sumIn = tlist.reduce((a, t) => a + t.input, 0)
-  const sumCache = tlist.reduce((a, t) => a + t.cache, 0)
-  const sumOut = tlist.reduce((a, t) => a + t.output, 0)
-  const firstNo = tlist.length - recent.length + 1
+  // 턴 수와 합계는 따로 더해 둔 값(막대 기록은 최근 60턴뿐이다)
+  const ts = d.turnSum.n >= tlist.length ? d.turnSum : { n: tlist.length, input: tlist.reduce((a, t) => a + t.input, 0), cache: tlist.reduce((a, t) => a + t.cache, 0), output: tlist.reduce((a, t) => a + t.output, 0) }
+  const turnN = ts.n
+  const sumIn = ts.input
+  const sumCache = ts.cache
+  const sumOut = ts.output
+  const firstNo = turnN - recent.length + 1
   const peak = recent.reduce((m, t) => Math.max(m, t.input + t.cache + t.output), 0)
   const model = modelLabel(ev.model)
   // 세션 비용(엔진 집계)에는 하위 에이전트 몫이 들어 있다: 메인과 에이전트로 나눠 보여 준다.
@@ -738,7 +743,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     cpWeek > 0
       ? `${cp.startsWith('s:') ? '이 세션(폴더 없음)' : `이 프로젝트(${nameOf(cp)})`} 이번 주 ${show(cpWeek)} · 오늘 ${show(projValue(days[localDay(now)], cp))}${scopeAll > 0 && view === 'this' ? ` · 전체의 ${Math.round((100 * cpWeek) / scopeAll)}%` : ''}`
       : undefined
-  const sessionRight = [model, `${tlist.length}턴`, s?.costUsd !== undefined ? usd(s.costUsd) : undefined].filter(Boolean).join(' · ')
+  const sessionRight = [model, `${turnN}턴`, s?.costUsd !== undefined ? usd(s.costUsd) : undefined].filter(Boolean).join(' · ')
   const sessionCard =
     tlist.length > 0
       ? card(
@@ -793,7 +798,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
                   최대 {fmt(peak)}
                 </Text>
                 <Text size="caption" color="inactive" tabular>
-                  {tlist.length}턴
+                  {turnN}턴
                 </Text>
               </Box>
             )}

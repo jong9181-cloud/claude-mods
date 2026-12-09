@@ -169,11 +169,17 @@ const PRICES: Record<string, Price> = {
   'opus-4-8': { i: 5, o: 25, r: 0.5 },
   'opus-4-7': { i: 5, o: 25, r: 0.5 },
   'opus-4-6': { i: 5, o: 25, r: 0.5 },
+  'opus-4-5': { i: 5, o: 25, r: 0.5 },
+  'opus-4-1': { i: 15, o: 75, r: 1.5 },
+  'opus-4': { i: 15, o: 75, r: 1.5 },
   'sonnet-5-5': { i: 2, o: 10, r: 0.1 },
   'sonnet-5': { i: 2, o: 10, r: 0.2 },
   'sonnet-4-6': { i: 3, o: 15, r: 0.3 },
+  'sonnet-4-5': { i: 3, o: 15, r: 0.3 },
+  'sonnet-4': { i: 3, o: 15, r: 0.3 },
   'haiku-5-5': { i: 0.1, o: 0.5, r: 0.01 },
   'haiku-4-5': { i: 1, o: 5, r: 0.1 },
+  'haiku-3-5': { i: 0.8, o: 4, r: 0.08 },
 }
 const FAMILY_PRICE: Record<string, string> = { fable: 'fable-5-2', mythos: 'fable-5-2', opus: 'opus-5-5', sonnet: 'sonnet-5-5', haiku: 'haiku-5-5' }
 

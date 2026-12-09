@@ -118,7 +118,7 @@ export function addGone(g: AgentGone, rows: AgentRow[]): AgentGone {
     tokens: g.tokens + rows.reduce((a, r) => a + r.tokens, 0),
     usd: g.usd + rows.reduce((a, r) => a + (r.usd ?? 0), 0),
     mc,
-    ids: [...g.ids, ...rows.map(r => r.id)].slice(-300),
+    ids: [...g.ids, ...rows.map(r => r.id)].slice(-2000),
   }
 }
 

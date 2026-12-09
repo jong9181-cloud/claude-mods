@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentGone, AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, ShareBy, ShareView, Snapshot, TurnTok, WeekView } from '../types'
+import type { AgentGone, AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, ShareBy, TurnSum, ShareView, Snapshot, TurnTok, WeekView } from '../types'
 import { addGone, bgOf, doneKey, isBusy, isLive, mergeAgents, NO_GONE, reportState, type WfTag } from './agents'
 import { renderHud } from './hud'
 import { readEnv, readLimits } from './limits'
@@ -14,6 +14,8 @@ import { PANE, PLAN_PANE, STORE } from './util'
 const plan = atom({ plugin: 'work-board', key: 'plan' } as const, [] as PlanItem[], { shape: 'plan-1' })
 const doneLog = atom({ plugin: 'work-board', key: 'doneLog' } as const, [] as DoneStep[], { shape: 'done-1' })
 const turns = atom({ plugin: 'work-board', key: 'turns' } as const, [] as TurnTok[], { shape: 'turns-2' })
+// 턴 막대는 최근 60턴만 두고, 턴 수와 토큰 합계는 여기에 따로 계속 더한다.
+const turnSum = atom({ plugin: 'work-board', key: 'turnSum' } as const, { n: 0, input: 0, cache: 0, output: 0 } as TurnSum, { shape: 'tsum-1' })
 const usage = atom({ plugin: 'work-board', key: 'usage' } as const, {} as Record<string, DayUse>, { shape: 'usage-4' })
 const scanState = atom({ plugin: 'work-board', key: 'scanState' } as const, { busy: false, files: 0, done: 0, role: 'scan' } as ScanState, { shape: 'scan-2' })
 const snap = atom({ plugin: 'work-board', key: 'snap' } as const, null as Snapshot | null, { shape: 'snap-3' })
@@ -220,6 +222,9 @@ export const register: Register = on => {
       start?: number
     }
     const ok = okStatus
+    // 도구가 받아들인 뒤에만 비춘다(거절되거나 실패한 호출로 계획이 바뀌지 않게).
+    const r = await next(e)
+    if (r.isError || r.deny !== undefined) return r
     const before = await read($, plan)
     await update($, plan, list => {
       if (Array.isArray(a.items)) {
@@ -243,8 +248,7 @@ export const register: Register = on => {
       return out
     })
     await logDone($, before, await read($, plan))
-
-    return next(e)
+    return r
   }).catch(($, e, next) => next(e))
 
   // CLI · VS Code · 클라우드 세션의 할 일 도구도 같은 'Claude 작업'으로 비춘다.
@@ -291,11 +295,12 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'mcp__ccd_turn__wrap_up' }, async ($, e, next) => {
     // 마무리: 진행 중이던 단계만 끝난 것으로 본다. 손대지 않은 단계는 할 일로 남긴다.
+    const r = await next(e)
+    if (r.isError || r.deny !== undefined) return r
     const before = await read($, plan)
     await update($, plan, list => list.map(p => (p.status === 'in_progress' ? { ...p, status: 'completed' as const } : p)))
     await logDone($, before, await read($, plan))
-
-    return next(e)
+    return r
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
@@ -311,6 +316,15 @@ export const register: Register = on => {
       const input = (ev.usage.input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0)
       const cache = ev.usage.cache_read_input_tokens ?? 0
       const output = ev.usage.output_tokens ?? 0
+      const kept = await read($, turns)
+      await update($, turnSum, t => {
+        // 합계가 막대 기록보다 적으면(이 기능 이전부터 이어진 세션) 막대 기록으로 먼저 채운다.
+        const base =
+          t.n < kept.length
+            ? kept.reduce((a, k) => ({ n: a.n + 1, input: a.input + k.input, cache: a.cache + k.cache, output: a.output + k.output }), { n: 0, input: 0, cache: 0, output: 0 })
+            : t
+        return { n: base.n + 1, input: base.input + input, cache: base.cache + cache, output: base.output + output }
+      })
       await update($, turns, list => [...list, { at: now, input, cache, output }].slice(-60))
     }
     // 한도·환경·기록은 다음 타이머(1.5초 안) 때 읽는다: 턴 끝을 붙잡고 기다리지 않는다.
@@ -432,13 +446,15 @@ export const register: Register = on => {
       setProjFilter: async k => {
         await update($, projFilter, f => (f === k ? '' : k))
       },
-      clearAgents: async () => {
-        const list = await read($, agents)
-        const done = list.filter(r => !isLive(r))
-        if (done.length === 0) return
-        await update($, agentsGone, g => addGone(g, done))
-        await update($, agents, l => l.filter(r => isLive(r)))
-      },
+      // 에이전트 새로 읽기와 겹치면 치운 줄이 되살아나 두 번 셀 수 있어 순서대로 돈다.
+      clearAgents: () =>
+        exclusive(async () => {
+          const list = await read($, agents)
+          const done = list.filter(r => !isLive(r))
+          if (done.length === 0) return
+          await update($, agentsGone, g => addGone(g, done))
+          await update($, agents, l => l.filter(r => isLive(r)))
+        }),
       setWeek: async v => {
         await update($, week, () => v)
       },
@@ -454,6 +470,7 @@ export const register: Register = on => {
         plan: await read($, plan),
         doneLog: await read($, doneLog),
         turns: await read($, turns),
+        turnSum: await read($, turnSum),
         usage: await read($, usage),
         scanState: await read($, scanState),
         snap: await read($, snap),

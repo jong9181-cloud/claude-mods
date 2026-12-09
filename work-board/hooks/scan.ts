@@ -218,13 +218,23 @@ export async function follow($: EngineInterface, now: number): Promise<void> {
 
 // ── 읽기 ──────────────────────────────────────────────
 
-async function listJsonl($: EngineInterface, dir: string, sep: string, depth: number): Promise<{ path: string; size: number }[]> {
+/** st.failed는 목록을 못 읽은 폴더가 있었는지: 그럴 땐 '없어진 파일' 정리를 하지 않는다(처음부터 다시 세게 된다). */
+async function listJsonl(
+  $: EngineInterface,
+  dir: string,
+  sep: string,
+  depth: number,
+  st: { failed: boolean },
+): Promise<{ path: string; size: number }[]> {
   const out: { path: string; size: number }[] = []
-  const entries = await $.fs.list(dir).catch(() => [])
+  const entries = await $.fs.list(dir).catch(() => {
+    st.failed = true
+    return []
+  })
   for (const en of entries) {
     const p = `${dir}${sep}${en.name}`
     if (en.kind === 'file' && en.name.endsWith('.jsonl')) out.push({ path: p, size: en.size })
-    else if (en.kind === 'dir' && depth > 0) out.push(...(await listJsonl($, p, sep, depth - 1)))
+    else if (en.kind === 'dir' && depth > 0) out.push(...(await listJsonl($, p, sep, depth - 1, st)))
   }
   return out
 }
@@ -244,7 +254,8 @@ export async function planScan($: EngineInterface, now: number): Promise<void> {
     mem.root = t.replace(/[\\/][^\\/]*$/, '').replace(/[\\/][^\\/]*$/, '')
   }
   const sep = mem.root.includes('\\') ? '\\' : '/'
-  const all = await listJsonl($, mem.root, sep, 3)
+  const st = { failed: false }
+  const all = await listJsonl($, mem.root, sep, 3, st)
   const since = now - SCAN_DAYS * DAY_MS
   const seen = new Set<string>()
   const queue: { path: string; size: number }[] = []
@@ -270,7 +281,7 @@ export async function planScan($: EngineInterface, now: number): Promise<void> {
     }
     queue.push(f)
   }
-  for (const p of Object.keys(hist.files)) {
+  for (const p of st.failed ? [] : Object.keys(hist.files)) {
     if (!seen.has(p)) {
       delete hist.files[p]
       mem.isDirty = true
@@ -409,7 +420,8 @@ export async function scanStep($: EngineInterface, chunks: number, now: number):
       // 글자 중간에서 잘릴 수 있어 바이트로 읽고 줄바꿈 바이트의 자리를 센다.
       const raw = await $.fs.read(f.path, { as: 'bytes', offset: mark.off, length: len }).catch(() => undefined)
       const nl = raw ? newlineAt(raw.base64) : -1
-      if (nl >= 0) {
+      if (!raw) isWaiting = true // 읽기 실패: 자리를 옮기지 않고 다음에 다시
+      else if (nl >= 0) {
         mark.off += nl + 1
         mark.isSkipping = undefined
       } else if (len === CHUNK) mark.off += len
@@ -418,9 +430,10 @@ export async function scanStep($: EngineInterface, chunks: number, now: number):
       touched = true
     } else if (len > 0) {
       // 읽기는 항상 줄의 시작에서 하고, 마지막 줄바꿈까지만 센다(그 뒤는 잘렸거나 아직 쓰는 중).
-      const text = await $.fs.read(f.path, { offset: mark.off, length: len }).catch(() => '')
-      const last = text.lastIndexOf('\n')
-      if (last >= 0) {
+      const text = await $.fs.read(f.path, { offset: mark.off, length: len }).catch(() => undefined)
+      const last = text === undefined ? -1 : text.lastIndexOf('\n')
+      if (text === undefined) isWaiting = true // 읽기 실패: 4 MiB를 건너뛰지 않고 다음에 다시
+      else if (last >= 0) {
         for (const line of text.slice(0, last).split('\n')) addLine(hist, mark, line, since)
         mark.off += utf8Bytes(text.slice(0, last + 1))
       } else if (len === CHUNK) {

@@ -85,7 +85,7 @@ function base64(b: number[]): string {
   return out
 }
 
-type Opts = { transcript?: string; burn?: unknown; lock?: unknown; hist?: unknown; file?: string; agents?: unknown[]; mtime?: number; clock?: { t: number } }
+type Opts = { failRead?: number; failList?: number; transcript?: string; burn?: unknown; lock?: unknown; hist?: unknown; file?: string; agents?: unknown[]; mtime?: number; clock?: { t: number } }
 type Spy = { reads: number; stats: number; opened: string[]; sets: { key: string; value: any }[] }
 
 function engine(on: any, o: Opts = {}): Spy {
@@ -130,7 +130,12 @@ function engine(on: any, o: Opts = {}): Spy {
     spy.stats += 1
     return { value: { kind: 'file', size: bytes.length, mtimeMs: o.mtime ?? NOW, isLink: false } }
   })
+  let failRead = o.failRead ?? 0
   on('fs.read', (_: unknown, e: { as?: string; offset?: number; length?: number }) => {
+    if (failRead > 0) {
+      failRead -= 1
+      throw new Error('EBUSY')
+    }
     spy.reads += 1
     const part = bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length))
     return { value: e.as === 'bytes' ? { base64: base64(part) } : decode(part) }
@@ -802,4 +807,42 @@ test('CLI task tools (TodoWrite, TaskCreate, TaskUpdate) drive the Claude work c
   expect(await text(ui, /^◐ B$/)).toBeTruthy()
   expect(await text(ui, /^1\/2$/)).toBeTruthy()
   await ui.unmount()
+})
+
+test('turn count and token totals keep growing past the 60 turns kept for the bars', async ($, on) => {
+  engine(on)
+  await start($)
+  for (let i = 0; i < 69; i++) {
+    await $.turn.complete({
+      reason: 'answer',
+      answer: '',
+      text: '',
+      turnId: `t${i + 2}`,
+      usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 99000, cache_creation_input_tokens: 0, model: 'x' },
+    } as never)
+  }
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // 70턴 × 100.5K = 7.035M
+  expect(await text(ui, /^Opus 5\.5 · /)).toContain('70턴')
+  expect(await text(ui, /^7\.0M$/)).toBeTruthy()
+  expect(await text(ui, /^47턴$/)).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a failed read is retried instead of skipping the chunk', async ($, on) => {
+  const clock = { t: NOW }
+  engine(on, { failRead: 1, clock })
+  await start($)
+  clock.t += 6 * 60_000
+  await $.command.run({ command: 'board', args: 'refresh' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^\$3\.40$/)).toBeTruthy()
+  await ui.unmount()
+})
+
+test('older models are priced at their own rates', () => {
+  const u = { input: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 1_000_000 }
+  expect(costOf('claude-opus-4-1-20250805', u)).toBe(90)
+  expect(costOf('claude-sonnet-4-5-20250929', u)).toBe(18)
+  expect(Math.round(costOf('claude-haiku-3-5', u) * 100) / 100).toBe(4.8)
 })

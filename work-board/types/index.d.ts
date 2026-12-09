@@ -5,6 +5,8 @@ export type PlanItem = { content: string; status: PlanStatus; id?: string }
 export type DoneStep = { content: string; at: number }
 /** 한 턴의 토큰: input은 새로 처리한 입력(캐시 쓰기 포함), cache는 캐시에서 읽은 입력 */
 export type TurnTok = { at: number; input: number; cache: number; output: number }
+/** 이번 세션 전체 턴 수와 토큰 합계(막대용 턴 기록은 최근 것만 남는다) */
+export type TurnSum = { n: number; input: number; cache: number; output: number }
 /**
  * 하루치 사용량: 입력, 캐시 쓰기, 캐시 읽기, 출력 토큰,
  * m은 모델 계열별 토큰, c는 API 가격으로 환산한 달러, mc는 모델 계열별 달러
@@ -70,6 +72,7 @@ declare module 'claude-code' {
       plan: Shaped<PlanItem[]>
       doneLog: Shaped<DoneStep[]>
       turns: Shaped<TurnTok[]>
+      turnSum: Shaped<TurnSum>
       usage: Shaped<Record<string, DayUse>>
       scanState: Shaped<ScanState>
       snap: Shaped<Snapshot | null>

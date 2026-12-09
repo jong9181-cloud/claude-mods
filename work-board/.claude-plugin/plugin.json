@@ -1,6 +1,6 @@
 {
   "name": "work-board",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "업무판(할 일·진행 중·한 일)과 토큰 사용량 그래프를 보여 주는 패널",
   "types": "./types/index.d.ts"
 }

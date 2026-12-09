@@ -24,4 +24,17 @@ claude plugin install work-board --marketplace jong9181-cloud/claude-mods
 
 데스크톱 앱에서는 입력창 옆 **+** → **Plugins** → **Add marketplace**에 `jong9181-cloud/claude-mods`를 넣은 뒤 **Add plugin**을 누릅니다.
 
-비공개 저장소이므로, 설치하는 PC에 github.com 로그인 정보가 있어야 합니다(`gh auth login` 후 `gh auth setup-git`).
+공개 저장소라서 로그인 없이 설치할 수 있습니다. 다른 세션이나 다른 PC에는 이 저장소 링크만 주면 됩니다.
+
+## 프로젝트에 등록하기 (클라우드 세션 포함)
+
+프로젝트의 `.claude/settings.json`에 아래를 넣으면, 그 프로젝트를 여는 세션이 업무판을 불러옵니다.
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "claude-mods": { "source": { "source": "github", "repo": "jong9181-cloud/claude-mods" } }
+  },
+  "enabledPlugins": { "work-board@claude-mods": true }
+}
+```

@@ -20,6 +20,8 @@ export type ScanState = { busy: boolean; files: number; done: number; role: 'sca
 export type WeekView = 'this' | 'last' | 'avg'
 /** 사용량을 무엇으로 셀지: API 가격 환산 달러 또는 토큰 수 */
 export type Metric = 'cost' | 'tokens'
+/** 모델별 비중을 막대로 볼지 도넛으로 볼지 */
+export type ShareView = 'bar' | 'donut'
 /** 하위 에이전트 상태: 실행 중, 기다리는 중, 끝, 실패, 멈춤 */
 export type AgentState = 'run' | 'wait' | 'done' | 'fail' | 'stop'
 /** 이번 세션의 하위 에이전트 한 개. tokens는 요청마다 읽고 쓴 토큰의 합, usd는 엔진이 매긴 API 환산 비용 */
@@ -61,6 +63,7 @@ declare module 'claude-code' {
       env: Shaped<Env>
       week: WeekView
       metric: Metric
+      shareView: ShareView
       hudOn: boolean
       folded: Shaped<string[]>
       agents: Shaped<AgentRow[]>

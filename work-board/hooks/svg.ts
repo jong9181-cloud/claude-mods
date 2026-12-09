@@ -76,3 +76,41 @@ export function textMeter(pct: number, width: number): string {
   const fill = Math.round((room * Math.max(0, Math.min(100, pct))) / 100)
   return '█'.repeat(fill) + '░'.repeat(room - fill)
 }
+
+/**
+ * 비중 도넛. 아주 작은 조각도 보이게 최소 1.5%만큼은 그리고(마우스를 올리면 실제 %),
+ * 가운데에는 가장 큰 조각의 %와 이름을 적는다.
+ */
+export function donutSvg(parts: { label: string; v: number; color: string }[]): string {
+  const sum = parts.reduce((a, p) => a + p.v, 0) || 1
+  const R = 38
+  const C = 2 * Math.PI * R
+  const GAP = parts.length > 1 ? 1.6 : 0
+  const shown = parts.map(p => Math.max(p.v / sum, p.v > 0 ? 0.015 : 0))
+  const shownSum = shown.reduce((a, x) => a + x, 0) || 1
+  let at = 0
+  const rings = parts
+    .map((p, i) => {
+      const len = (C * shown[i]!) / shownSum
+      const dash = Math.max(0.5, len - GAP)
+      const seg =
+        `<circle cx="50" cy="50" r="${R}" fill="none" stroke="${p.color}" stroke-width="14" ` +
+        `stroke-dasharray="${dash.toFixed(2)} ${(C - dash).toFixed(2)}" stroke-dashoffset="${(-at).toFixed(2)}" transform="rotate(-90 50 50)">` +
+        `<title>${esc(p.label)} ${Math.round((100 * p.v) / sum)}%</title></circle>`
+      at += len
+      return seg
+    })
+    .join('')
+  const top = parts.reduce<(typeof parts)[number] | undefined>((m, p) => (!m || p.v > m.v ? p : m), undefined)
+  const center = top
+    ? `<text x="50" y="50" text-anchor="middle" font-size="17" font-weight="600" fill="${top.color}" font-family="system-ui, sans-serif">${Math.round((100 * top.v) / sum)}%</text>` +
+      `<text x="50" y="65" text-anchor="middle" font-size="10" fill="${C_GHOST}" font-family="system-ui, sans-serif">${esc(top.label)}</text>`
+    : ''
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">` +
+    `<circle cx="50" cy="50" r="${R}" fill="none" stroke="${C_GHOST}" stroke-opacity="0.15" stroke-width="14"/>` +
+    rings +
+    center +
+    `</svg>`
+  )
+}

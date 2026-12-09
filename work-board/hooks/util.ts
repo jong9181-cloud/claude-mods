@@ -7,7 +7,7 @@ export const STORE = {
   burn: 'burn-1',
   lock: 'scan-lock-1',
   hud: 'hud-1',
-  metric: 'metric-1',
+  metric: 'metric-1', share: 'share-1',
 } as const
 
 export const PANE = 'work-board'

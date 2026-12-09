@@ -1,9 +1,9 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 
-import type { AgentGone, AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, Snapshot, TurnTok, WeekView } from '../types'
+import type { AgentGone, AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, ShareView, Snapshot, TurnTok, WeekView } from '../types'
 import { BG_NAME, doneKey, elapsedText, isLive, modelTotals, RECENT_MS, treeOf } from './agents'
 import { forecastText } from './limits'
-import { barsSvg, meterSvg, shareSvg, textMeter, type Bar } from './svg'
+import { barsSvg, donutSvg, meterSvg, shareSvg, textMeter, type Bar } from './svg'
 import {
   C_ACCENT,
   C_CACHE,
@@ -38,6 +38,7 @@ export type PaneActions = {
   refresh: () => Promise<void>
   setHud: (isOn: boolean) => Promise<void>
   setMetric: (m: Metric) => Promise<void>
+  setShareView: (v: ShareView) => Promise<void>
   setWeek: (v: WeekView) => Promise<void>
   toggleFold: (id: string) => Promise<void>
   clearAgents: () => Promise<void>
@@ -55,6 +56,7 @@ export type PaneData = {
   env: Env
   week: WeekView
   metric: Metric
+  shareView: ShareView
   hudOn: boolean
   folded: string[]
   agents: AgentRow[]
@@ -226,14 +228,18 @@ export function renderPlanPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pl
 export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: PaneData, act: PaneActions): JSX.Element {
   const { Box, Text, Button } = $.ui.resolve(e)
   const isGui = e.surface === 'desktop' || e.surface === 'vscode' || e.surface === 'mobile'
-  let svg: (source: string, alt: string, height: number, isInteractive?: boolean) => JSX.Element | null = () => null
+  let svg: (source: string, alt: string, height: number, isInteractive?: boolean, width?: number) => JSX.Element | null = () => null
   if (e.surface === 'desktop' || e.surface === 'vscode' || e.surface === 'mobile') {
     const { Svg } = $.ui.resolve(e)
-    svg = (source, alt, height, isInteractive) =>
-      isInteractive ? <Svg source={source} alt={alt} height={height} isInteractive /> : <Svg source={source} alt={alt} height={height} />
+    svg = (source, alt, height, isInteractive, width) =>
+      isInteractive ? (
+        <Svg source={source} alt={alt} height={height} width={width} isInteractive />
+      ) : (
+        <Svg source={source} alt={alt} height={height} width={width} />
+      )
   }
   const width = e.props.bodyColumns ?? 40
-  const { now, plan: steps, turns: tlist, usage: days, scanState: sc, snap: s, forecast: fc, env: ev, week: view, metric: mt, hudOn: isHudOn, folded: foldedList, agents: arows, agentsGone: gone, bg } = d
+  const { now, plan: steps, turns: tlist, usage: days, scanState: sc, snap: s, forecast: fc, env: ev, week: view, metric: mt, shareView: sv, hudOn: isHudOn, folded: foldedList, agents: arows, agentsGone: gone, bg } = d
 
   const limits = [...(s?.limits ?? [])].sort((a, b) => LIMIT_ORDER.indexOf(a.kind) - LIMIT_ORDER.indexOf(b.kind))
   const current = steps.find(p => p.status === 'in_progress')
@@ -472,6 +478,16 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const modelParts = MODEL_ORDER.filter(k => (models[k] ?? 0) > 0).map(k => ({ label: k, v: models[k]!, color: MODEL_COLOR[k]! }))
   const modelSum = modelParts.reduce((a, p) => a + p.v, 0)
   const hitRate = inAll > 0 ? Math.round((100 * crAll) / inAll) : undefined
+  const shareAlt = `모델별 비중: ${modelParts.map(p => `${p.label} ${Math.round((100 * p.v) / modelSum)}%`).join(', ')}`
+  const shareRow = (p: (typeof modelParts)[number]) => (
+    <Box key={`mp-${p.label}`} flexDirection="row" gap="xs" alignItems="center">
+      <Text color={p.color}>●</Text>
+      <Text size="caption">{p.label}</Text>
+      <Text size="caption" color="inactive" tabular>
+        {Math.round((100 * p.v) / modelSum)}% · {show(p.v)}
+      </Text>
+    </Box>
+  )
 
   let headline: string
   let sub: string
@@ -554,28 +570,35 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
         )}
         {modelParts.length > 0 && (
           <Box flexDirection="column" gap="xs">
-            <Box flexDirection="row" justifyContent="space-between">
-              <Text size="caption" weight="medium">
-                모델별 비중
-              </Text>
+            <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+              <Box flexDirection="row" gap="sm" alignItems="center">
+                <Text size="caption" weight="medium">
+                  모델별 비중
+                </Text>
+                {isGui && seg('sv', sv, 'bar' as ShareView, '막대', act.setShareView)}
+                {isGui && seg('sv', sv, 'donut' as ShareView, '도넛', act.setShareView)}
+              </Box>
               {hitRate !== undefined && (
                 <Text size="caption" color="inactive" tabular>
                   캐시 적중 {hitRate}%
                 </Text>
               )}
             </Box>
-            {isGui && svg(shareSvg(modelParts), `모델별 비중: ${modelParts.map(p => `${p.label} ${Math.round((100 * p.v) / modelSum)}%`).join(', ')}`, 10, true)}
-            <Box flexDirection="row" gap="md" flexWrap="wrap">
-              {modelParts.map(p => (
-                <Box key={`mp-${p.label}`} flexDirection="row" gap="xs" alignItems="center">
-                  <Text color={p.color}>●</Text>
-                  <Text size="caption">{p.label}</Text>
-                  <Text size="caption" color="inactive" tabular>
-                    {Math.round((100 * p.v) / modelSum)}% · {show(p.v)}
-                  </Text>
+            {isGui && sv === 'donut' ? (
+              <Box flexDirection="row" gap="lg" alignItems="center">
+                {svg(donutSvg(modelParts), shareAlt, 100, true, 100)}
+                <Box flexDirection="column" gap="xs" flexShrink={1}>
+                  {modelParts.map(shareRow)}
                 </Box>
-              ))}
-            </Box>
+              </Box>
+            ) : (
+              <Box flexDirection="column" gap="xs">
+                {isGui && svg(shareSvg(modelParts), shareAlt, 10, true)}
+                <Box flexDirection="row" gap="md" flexWrap="wrap">
+                  {modelParts.map(shareRow)}
+                </Box>
+              </Box>
+            )}
           </Box>
         )}
         <Text size="caption" color="inactive" wrap="wrap">

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentGone, AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, Snapshot, TurnTok, WeekView } from '../types'
+import type { AgentGone, AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, ShareView, Snapshot, TurnTok, WeekView } from '../types'
 import { addGone, bgOf, doneKey, isBusy, isLive, mergeAgents, NO_GONE, reportState, type WfTag } from './agents'
 import { renderHud } from './hud'
 import { readEnv, readLimits } from './limits'
@@ -21,6 +21,7 @@ const forecast = atom({ plugin: 'work-board', key: 'forecast' } as const, {} as 
 const env = atom({ plugin: 'work-board', key: 'env' } as const, {} as Env, { shape: 'env-1' })
 const week = atom({ plugin: 'work-board', key: 'week' } as const, 'this' as WeekView)
 const metric = atom({ plugin: 'work-board', key: 'metric' } as const, 'cost' as Metric)
+const shareView = atom({ plugin: 'work-board', key: 'shareView' } as const, 'bar' as ShareView)
 const hudOn = atom({ plugin: 'work-board', key: 'hudOn' } as const, true as boolean)
 const folded = atom({ plugin: 'work-board', key: 'folded' } as const, [] as string[], { shape: 'fold-1' })
 const agents = atom({ plugin: 'work-board', key: 'agents' } as const, [] as AgentRow[], { shape: 'agents-1' })
@@ -166,6 +167,8 @@ export const register: Register = on => {
     ag.at = 0
     const savedHud = await $.store.get(STORE.hud)
     if (typeof savedHud === 'boolean') await update($, hudOn, () => savedHud)
+    const savedShare = await $.store.get(STORE.share)
+    if (savedShare === 'bar' || savedShare === 'donut') await update($, shareView, () => savedShare)
     const savedMetric = await $.store.get(STORE.metric)
     if (savedMetric === 'cost' || savedMetric === 'tokens') await update($, metric, () => savedMetric)
     void $.ui.open({ id: PANE, title: '업무판' })
@@ -356,6 +359,10 @@ export const register: Register = on => {
       refresh: () => refreshNow($, 3, true),
       setHud: isOn => setHud($, isOn),
       setMetric: m => setMetric($, m),
+      setShareView: async v => {
+        await update($, shareView, () => v)
+        await $.store.set(STORE.share, v)
+      },
       clearAgents: async () => {
         const list = await read($, agents)
         const done = list.filter(r => !isLive(r))
@@ -385,6 +392,7 @@ export const register: Register = on => {
         env: await read($, env),
         week: await read($, week),
         metric: await read($, metric),
+        shareView: await read($, shareView),
         hudOn: await read($, hudOn),
         folded: await read($, folded),
         agents: await read($, agents),

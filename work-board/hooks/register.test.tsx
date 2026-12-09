@@ -631,7 +631,7 @@ test('Fable is priced, labelled and coloured like the other models', async ($, o
   expect(await text(ui, /^100% · /)).toBe('100% · $1.20')
   // 에이전트 줄: 모델 이름과 분홍 점
   expect(await text(ui, /^Explore · Fable/)).toBe('Explore · Fable 5.2 · 110K 토큰 · $1.20')
-  expect(await ui.find({ type: 'Text', text: '●', color: '#D4537E' } as never)).toBeTruthy()
+  expect((await ui.findAll({ type: 'Text', text: '●' })).some(n => n.props.color === '#D4537E')).toBe(true)
   await ui.unmount()
   // Mythos도 Fable로 센다
   expect(Math.round(costOf('claude-mythos-1', { input: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 }) * 100)).toBe(800)
@@ -670,4 +670,23 @@ test('agents finished more than 30 minutes ago drop out of the recent list', asy
   expect(await text(ui, /30분 안에 끝난/)).toBe('30분 안에 끝난 에이전트는 없어요')
   expect(await text(ui, /^그 전에 끝난/)).toBe('그 전에 끝난 2개는 아래 합계에만 들어 있어요')
   await ui.unmount()
+})
+
+test('model share switches between a bar and a donut, and remembers it', async ($, on) => {
+  const spy = engine(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const shareSvgOf = async () => (await ui.findAll({ type: 'Svg' })).find(n => String(n.props.alt).startsWith('모델별 비중'))
+  expect((await shareSvgOf())?.props.height).toBe(10)
+  await ui.press({ key: 'sv-donut' })
+  expect((await shareSvgOf())?.props.height).toBe(100)
+  expect(String((await shareSvgOf())?.props.source)).toContain('<circle')
+  expect(await text(ui, /^65% · /)).toBe('65% · $2.20')
+  expect(spy.sets.find(s => s.key === 'share-1')?.value).toBe('donut')
+  await ui.unmount()
+  // 터미널에는 전환 버튼 없이 글자 목록만
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await term.find({ key: 'sv-donut' })).toBeFalsy()
+  expect(await text(term, /^65% · /)).toBe('65% · $2.20')
+  await term.unmount()
 })

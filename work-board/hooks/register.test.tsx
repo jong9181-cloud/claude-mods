@@ -84,11 +84,11 @@ function base64(b: number[]): string {
   return out
 }
 
-type Opts = { burn?: unknown; lock?: unknown; hist?: unknown; file?: string; agents?: unknown[] }
-type Spy = { reads: number; opened: string[]; sets: { key: string; value: any }[] }
+type Opts = { burn?: unknown; lock?: unknown; hist?: unknown; file?: string; agents?: unknown[]; mtime?: number }
+type Spy = { reads: number; stats: number; opened: string[]; sets: { key: string; value: any }[] }
 
 function engine(on: any, o: Opts = {}): Spy {
-  const spy: Spy = { reads: 0, opened: [], sets: [] }
+  const spy: Spy = { reads: 0, stats: 0, opened: [], sets: [] }
   const bytes = utf8(o.file ?? FILE)
   const stored: Record<string, unknown> = { 'burn-1': o.burn, 'scan-lock-1': o.lock, 'hist-3': o.hist }
   const versions: Record<string, number> = { 'scan-lock-1': o.lock ? 5 : 0, 'hist-3': o.hist ? 7 : 0 }
@@ -125,7 +125,10 @@ function engine(on: any, o: Opts = {}): Spy {
           ? [{ name: 's1.jsonl', kind: 'file', size: bytes.length }]
           : [],
   }))
-  on('fs.stat', () => ({ value: { kind: 'file', size: bytes.length, mtimeMs: NOW, isLink: false } }))
+  on('fs.stat', () => {
+    spy.stats += 1
+    return { value: { kind: 'file', size: bytes.length, mtimeMs: o.mtime ?? NOW, isLink: false } }
+  })
   on('fs.read', (_: unknown, e: { as?: string; offset?: number; length?: number }) => {
     spy.reads += 1
     const part = bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length))
@@ -159,6 +162,8 @@ const start = async ($: any, surface: 'desktop' | 'terminal' = 'desktop') => {
     turnId: 't1',
     usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 99000, cache_creation_input_tokens: 0, model: 'x' },
   } as never)
+  // 턴 끝의 새로고침은 다음 타이머 때 돈다: 테스트에서는 명령으로 바로 돌린다.
+  await $.command.run({ command: 'board', args: 'refresh' } as never)
 }
 
 const text = async (ui: any, re: RegExp) => (await ui.find({ type: 'Text', text: re }))?.text as string | undefined
@@ -548,5 +553,25 @@ test('an agent resumed after it finished shows as running again', async ($, on) 
   // 끝난 지 5초 안쪽이면 목록이 늦게 따라온 것으로 보고 그대로 둔다.
   await ui.press({ key: 'refresh' })
   expect(await text(ui, /^모두 끝났어요$/)).toBe('모두 끝났어요')
+  await ui.unmount()
+})
+
+test('a transcript older than 35 days is checked once, not on every scan', async ($, on) => {
+  const spy = engine(on, { mtime: NOW - 40 * 86_400_000 })
+  await start($)
+  const first = spy.stats
+  expect(first).toBe(1)
+  await $.command.run({ command: 'board', args: 'refresh' } as never)
+  await $.command.run({ command: 'board', args: 'refresh' } as never)
+  expect(spy.stats).toBe(first)
+  expect(spy.reads).toBe(0)
+})
+
+test('a subagent turn ending does not record a main turn', async ($, on) => {
+  engine(on)
+  await start($)
+  await $.turn.complete({ reason: 'answer', answer: '', text: '', turnId: 't2', agentId: 'a1', usage: { input_tokens: 5, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'x' } } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /턴 · /)).toBe('Opus 5.5 · 1턴 · $1.23')
   await ui.unmount()
 })

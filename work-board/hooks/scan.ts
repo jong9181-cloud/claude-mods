@@ -51,10 +51,13 @@ export const mem: {
   isOwner: boolean
   chain: Promise<void>
   isTickWaiting: boolean
+  /** 35일보다 오래돼서 건너뛴 파일과 그때 크기: 크기가 그대로면 다시 확인하지 않는다. */
+  old: Map<string, number>
 } = {
   id: '',
   sink: noSink,
   queue: [],
+  old: new Map(),
   isFollowing: false,
   plannedAt: 0,
   snapAt: 0,
@@ -77,6 +80,7 @@ export function resetMem(cwd: string | undefined, now: number, sink: ScanSink): 
   mem.root = undefined
   mem.cwd = cwd
   mem.queue = []
+  mem.old = new Map()
   mem.isFollowing = false
   mem.plannedAt = 0
   mem.snapAt = 0
@@ -220,8 +224,13 @@ export async function planScan($: EngineInterface, now: number): Promise<void> {
       continue
     }
     if (!mark) {
+      if (mem.old.get(f.path) === f.size) continue
       const st = await $.fs.stat(f.path).catch(() => undefined)
-      if (!st || st.mtimeMs < since) continue
+      if (!st || st.mtimeMs < since) {
+        if (st) mem.old.set(f.path, f.size)
+        continue
+      }
+      mem.old.delete(f.path)
     }
     queue.push(f)
   }

@@ -32,6 +32,8 @@ const doneUndo = atom({ plugin: 'work-board', key: 'doneUndo' } as const, null a
 
 // 에이전트 목록을 마지막으로 읽은 때와, 실행 중인 게 있는지(있으면 3초, 없으면 30초마다 읽는다)
 const ag = { at: 0, hasLive: false, wf: {} as Record<string, WfTag> }
+// 턴이 끝났으니 다음 타이머 때 새로 읽으라는 표시(턴 끝을 붙잡고 기다리지 않으려고)
+const pend = { refresh: false }
 
 function makeSink($: EngineInterface): ScanSink {
   return {
@@ -76,6 +78,11 @@ async function tick($: EngineInterface): Promise<void> {
   await exclusive(async () => {
     mem.isTickWaiting = false
     const now = await $.clock.now()
+    if (pend.refresh) {
+      pend.refresh = false
+      await refreshBody($, now, 1, false)
+      return
+    }
     if (await claimLock($, now)) {
       if (now - mem.plannedAt > 5 * 60_000 && mem.queue.length === 0) await planScan($, now)
       if (mem.queue.length > 0) await scanStep($, 3, now)
@@ -95,20 +102,25 @@ async function tick($: EngineInterface): Promise<void> {
 /** 지금 바로 한도·환경·기록을 새로 읽는다. */
 async function refreshNow($: EngineInterface, chunks: number, isForced = false): Promise<void> {
   await exclusive(async () => {
-    const now = await $.clock.now()
-    mem.snapAt = now
-    await refreshLimits($, now)
-    mem.envAt = now
-    await refreshEnv($)
-    await refreshAgents($, now)
-    if (await claimLock($, now)) {
-      if (mem.queue.length === 0 && (isForced || now - mem.plannedAt > 30_000)) await planScan($, now)
-      await scanStep($, chunks, now)
-    } else {
-      mem.followAt = 0
-      await follow($, now)
-    }
+    pend.refresh = false
+    await refreshBody($, await $.clock.now(), chunks, isForced)
   })
+}
+
+/** 한도·환경·에이전트를 새로 읽고, 새로 쌓인 기록을 chunks조각만큼 읽는다(exclusive 안에서 부른다). */
+async function refreshBody($: EngineInterface, now: number, chunks: number, isForced: boolean): Promise<void> {
+  mem.snapAt = now
+  await refreshLimits($, now)
+  mem.envAt = now
+  await refreshEnv($)
+  await refreshAgents($, now)
+  if (await claimLock($, now)) {
+    if (mem.queue.length === 0 && (isForced || now - mem.plannedAt > 30_000)) await planScan($, now)
+    await scanStep($, chunks, now)
+  } else {
+    mem.followAt = 0
+    await follow($, now)
+  }
 }
 
 async function setHud($: EngineInterface, isOn: boolean): Promise<void> {
@@ -161,6 +173,10 @@ export const register: Register = on => {
 
   on('command.run', { command: 'board' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
+    if (arg === 'refresh') {
+      await refreshNow($, 3, true)
+      return { text: '업무판을 새로 읽었어요.' }
+    }
     if (arg.startsWith('hud')) {
       const want = arg.endsWith('off') ? false : arg.endsWith('on') ? true : !(await read($, hudOn))
       await setHud($, want)
@@ -219,15 +235,19 @@ export const register: Register = on => {
     const done = await next(e)
     const ev = e as unknown as { agentId?: string; usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null } }
     const now = await $.clock.now()
-    if (ev.agentId) ag.at = 0
-    if (!ev.agentId && ev.usage) {
+    if (ev.agentId) {
+      // 하위 에이전트의 턴: 에이전트 목록만 곧 다시 읽는다.
+      ag.at = 0
+      return done
+    }
+    if (ev.usage) {
       const input = (ev.usage.input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0)
       const cache = ev.usage.cache_read_input_tokens ?? 0
       const output = ev.usage.output_tokens ?? 0
       await update($, turns, list => [...list, { at: now, input, cache, output }].slice(-60))
     }
-    // 턴이 끝날 때마다 한도·환경을 새로 읽고, 새로 쌓인 기록을 조금 읽는다.
-    await refreshNow($, 1)
+    // 한도·환경·기록은 다음 타이머(1.5초 안) 때 읽는다: 턴 끝을 붙잡고 기다리지 않는다.
+    pend.refresh = true
 
     return done
   }).catch(($, e, next) => next(e))

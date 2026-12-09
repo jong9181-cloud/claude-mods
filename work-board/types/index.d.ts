@@ -89,6 +89,7 @@ declare module 'claude-code' {
       /** 이 세션의 프로젝트 키 */
       curProj: string
       hudOn: boolean
+      version: string
       folded: Shaped<string[]>
       agents: Shaped<AgentRow[]>
       agentsGone: Shaped<AgentGone>

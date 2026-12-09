@@ -131,7 +131,8 @@ function engine(on: any, o: Opts = {}): Spy {
     return { value: { kind: 'file', size: bytes.length, mtimeMs: o.mtime ?? NOW, isLink: false } }
   })
   let failRead = o.failRead ?? 0
-  on('fs.read', (_: unknown, e: { as?: string; offset?: number; length?: number }) => {
+  on('fs.read', (_: unknown, e: { path: string; as?: string; offset?: number; length?: number }) => {
+    if (e.path.endsWith('plugin.json')) return { value: JSON.stringify({ name: 'work-board', version: '9.9.9' }) }
     if (failRead > 0) {
       failRead -= 1
       throw new Error('EBUSY')
@@ -777,7 +778,7 @@ test('a cloud session with a Linux folder is named by its folder, and one keepin
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await text(ui, /대화 기록이 없어요/)).toBeTruthy()
-  expect(await text(ui, /^기록 확인 /)).toBeTruthy()
+  expect(await text(ui, /· 기록 확인 /)).toBeTruthy()
   await ui.unmount()
 })
 
@@ -845,4 +846,12 @@ test('older models are priced at their own rates', () => {
   expect(costOf('claude-opus-4-1-20250805', u)).toBe(90)
   expect(costOf('claude-sonnet-4-5-20250929', u)).toBe(18)
   expect(Math.round(costOf('claude-haiku-3-5', u) * 100) / 100).toBe(4.8)
+})
+
+test('the footer shows the installed version', async ($, on) => {
+  engine(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^업무판 v9\.9\.9 · /)).toBeTruthy()
+  await ui.unmount()
 })

@@ -28,6 +28,7 @@ const shareBy = atom({ plugin: 'work-board', key: 'shareBy' } as const, 'model' 
 const projFilter = atom({ plugin: 'work-board', key: 'projFilter' } as const, '' as string)
 const projNames = atom({ plugin: 'work-board', key: 'projNames' } as const, {} as Record<string, string>, { shape: 'pnames-1' })
 const curProj = atom({ plugin: 'work-board', key: 'curProj' } as const, '' as string)
+const version = atom({ plugin: 'work-board', key: 'version' } as const, '' as string)
 const hudOn = atom({ plugin: 'work-board', key: 'hudOn' } as const, true as boolean)
 const folded = atom({ plugin: 'work-board', key: 'folded' } as const, [] as string[], { shape: 'fold-1' })
 const agents = atom({ plugin: 'work-board', key: 'agents' } as const, [] as AgentRow[], { shape: 'agents-1' })
@@ -185,6 +186,17 @@ export const register: Register = on => {
     if (typeof savedHud === 'boolean') await update($, hudOn, () => savedHud)
     const savedShare = await $.store.get(STORE.share)
     if (savedShare === 'bar' || savedShare === 'donut') await update($, shareView, () => savedShare)
+    // 바닥줄에 보일 버전: 설치된 plugin.json에서 읽는다.
+    const manifest = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`).catch(() => '')
+    const ver = (() => {
+      try {
+        const v = (JSON.parse(manifest) as { version?: unknown }).version
+        return typeof v === 'string' ? v : ''
+      } catch {
+        return ''
+      }
+    })()
+    await update($, version, () => ver)
     const savedBy = await $.store.get(STORE.shareBy)
     if (savedBy === 'model' || savedBy === 'project') await update($, shareBy, () => savedBy)
     const cwd = (e as unknown as { cwd?: string }).cwd ?? (await $.session.cwd().catch(() => undefined))
@@ -484,6 +496,7 @@ export const register: Register = on => {
         projNames: await read($, projNames),
         curProj: await read($, curProj),
         hudOn: await read($, hudOn),
+        version: await read($, version),
         folded: await read($, folded),
         agents: await read($, agents),
         agentsGone: await read($, agentsGone),

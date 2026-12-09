@@ -69,6 +69,8 @@ export type PaneData = {
   projNames: Record<string, string>
   curProj: string
   hudOn: boolean
+  /** 설치된 업무판 버전(못 읽으면 빈 값) */
+  version: string
   folded: string[]
   agents: AgentRow[]
   agentsGone: AgentGone
@@ -977,6 +979,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const footer = (
     <Box key="footer" flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs">
       <Text size="caption" color="inactive" wrap="truncate-end">
+        {d.version ? `업무판 v${d.version} · ` : ''}
         {sc.role === 'follow' ? `다른 세션이 읽은 기록${sc.at ? ` · ${hhmm(sc.at)}` : ''}` : sc.at ? `기록 확인 ${hhmm(sc.at)}` : '기록 준비 중'}
       </Text>
       <Box flexDirection="row" gap="md">

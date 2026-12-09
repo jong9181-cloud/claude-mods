@@ -5,7 +5,8 @@ export const STORE = {
   hist: 'hist-4',
   oldHist: ['hist-1', 'hist-2', 'hist-3'],
   burn: 'burn-1',
-  lock: 'scan-lock-1',
+  // 잠금 키는 hist 키와 함께 바꾼다: 예전 버전이 다른 세션에서 열려 있어도 새 버전의 읽기를 막지 않게.
+  lock: 'scan-lock-4',
   hud: 'hud-1',
   metric: 'metric-1',
   share: 'share-1',

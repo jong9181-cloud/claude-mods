@@ -91,8 +91,8 @@ type Spy = { reads: number; stats: number; opened: string[]; sets: { key: string
 function engine(on: any, o: Opts = {}): Spy {
   const spy: Spy = { reads: 0, stats: 0, opened: [], sets: [] }
   const bytes = utf8(o.file ?? FILE)
-  const stored: Record<string, unknown> = { 'burn-1': o.burn, 'scan-lock-1': o.lock, 'hist-4': o.hist }
-  const versions: Record<string, number> = { 'scan-lock-1': o.lock ? 5 : 0, 'hist-4': o.hist ? 7 : 0 }
+  const stored: Record<string, unknown> = { 'burn-1': o.burn, 'scan-lock-4': o.lock, 'hist-4': o.hist }
+  const versions: Record<string, number> = { 'scan-lock-4': o.lock ? 5 : 0, 'hist-4': o.hist ? 7 : 0 }
   on('command.register', () => ({ value: { command: 'board' } }))
   on('ui.open', (_: unknown, e: { id: string }) => {
     spy.opened.push(e.id)

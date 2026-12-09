@@ -13,7 +13,7 @@ const noSink: ScanSink = { setDays: async () => undefined, setScan: async () => 
 // 이 PC의 Claude Code 대화 기록(~/.claude/projects/**.jsonl)을 조금씩 읽어
 // 날짜별 토큰과 API 환산 달러를 모델 계열별로 더한다. 읽은 위치를 기억해 다음엔 새로 붙은 부분만 읽는다.
 //
-// 여러 세션이 함께 열려 있으면 한 세션만 읽는다: $.store의 잠금(scan-lock-1)을 쥔 세션이
+// 여러 세션이 함께 열려 있으면 한 세션만 읽는다: $.store의 잠금(scan-lock-4)을 쥔 세션이
 // 읽고 저장하고, 나머지는 저장된 결과가 바뀔 때 받아 보기만 한다. 잠금은 60초 동안 갱신이 없으면 풀린다.
 // 읽은 위치는 항상 줄의 경계에 둔다: 세션이 바뀌거나 mod가 다시 불려도 반쯤 읽은 줄을 잃지 않는다.
 

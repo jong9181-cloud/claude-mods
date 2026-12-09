@@ -1,10 +1,11 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 
-import type { Env, Forecast, PlanItem, Snapshot } from '../types'
+import type { AgentRow, Env, Forecast, PlanItem, Snapshot } from '../types'
+import { isLive } from './agents'
 import { cellWidth, LEVEL_TEXT, level, LIMIT_NAME, LIMIT_ORDER, modelLabel, PANE, spanText, whenText } from './util'
 
 // 입력창 위 HUD 한 줄:
-// ◆ Opus 5.5 │ ⎇ main ●3 ↑1 │ 컨텍스트 26% │ 7일 87% · 2일 5시간 ⚠ 목 03:10 소진 │ 5시간 12% · 3시간 4분 │ ◐ 작업 3/5
+// ◆ Opus 5.5 │ ⎇ main ●3 ↑1 │ 컨텍스트 26% │ 7일 87% · 2일 5시간 ⚠ 목 03:10 소진 │ 5시간 12% · 3시간 4분 │ ◐ 작업 3/5 │ ⚙ 에이전트 2
 // 좁으면 prio가 큰 것부터 뺀다. 누르면 업무판이 열린다.
 
 type Color = 'claude' | 'inactive' | 'warning' | 'error' | 'success' | 'suggestion' | undefined
@@ -13,7 +14,7 @@ type Item = { key: string; prio: number; segs: Seg[] }
 
 const SEP = ' │ '
 
-export type HudData = { now: number; snap: Snapshot | null; forecast: Record<string, Forecast>; env: Env; plan: PlanItem[] }
+export type HudData = { now: number; snap: Snapshot | null; forecast: Record<string, Forecast>; env: Env; plan: PlanItem[]; agents: AgentRow[] }
 
 export function renderHud($: EngineInterface, e: RenderInput<'AbovePrompt'>, d: HudData): JSX.Element | null {
   if (e.props.hasSurvey || e.props.maxRows < 1) return null
@@ -57,6 +58,9 @@ export function renderHud($: EngineInterface, e: RenderInput<'AbovePrompt'>, d: 
     const isAll = doneN === steps.length
     items.push({ key: 'plan', prio: 6, segs: [{ text: `${isAll ? '✓' : '◐'} 작업 ${doneN}/${steps.length}`, color: isAll ? 'success' : undefined }] })
   }
+  // 메시지를 기다리며 쉬는 팀원은 세지 않는다(계속 떠 있으면 HUD가 시끄럽다).
+  const live = d.agents.filter(a => isLive(a) && !(a.type === 'teammate' && a.state === 'wait')).length
+  if (live > 0) items.push({ key: 'agents', prio: 7, segs: [{ text: `⚙ 에이전트 ${live}`, color: 'claude' }] })
   if (items.length === 0) return null
 
   // 좁으면 덜 중요한 것부터 뺀다. 한글은 터미널에서 2칸이라 칸 수로 잰다.

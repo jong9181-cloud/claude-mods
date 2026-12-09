@@ -20,6 +20,31 @@ export type ScanState = { busy: boolean; files: number; done: number; role: 'sca
 export type WeekView = 'this' | 'last' | 'avg'
 /** 사용량을 무엇으로 셀지: API 가격 환산 달러 또는 토큰 수 */
 export type Metric = 'cost' | 'tokens'
+/** 하위 에이전트 상태: 실행 중, 기다리는 중, 끝, 실패, 멈춤 */
+export type AgentState = 'run' | 'wait' | 'done' | 'fail' | 'stop'
+/** 이번 세션의 하위 에이전트 한 개. tokens는 요청마다 읽고 쓴 토큰의 합, usd는 엔진이 매긴 API 환산 비용 */
+export type AgentRow = {
+  id: string
+  type: string
+  desc: string
+  label?: string
+  state: AgentState
+  start: number
+  end?: number
+  model?: string
+  tokens: number
+  usd?: number
+  /** 모델 계열별 API 환산 비용(엔진 비용을 모델별 추정 비율로 나눈 값) */
+  mc?: Record<string, number>
+  parent?: string
+  /** 워크플로가 띄운 에이전트면 그 실행 id와 몇 번째 agent()인지 */
+  wf?: string
+  wfIdx?: number
+}
+/** 백그라운드 작업(셸·모니터·워크플로) 한 개 */
+export type BgTask = { id: string; type: string; desc: string }
+/** 메인 턴이 끝날 때 엔진이 알려 준 백그라운드 작업 목록 */
+export type BgSnap = { at: number; list: BgTask[] }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -36,6 +61,11 @@ declare module 'claude-code' {
       metric: Metric
       hudOn: boolean
       folded: Shaped<string[]>
+      agents: Shaped<AgentRow[]>
+      bg: Shaped<BgSnap | null>
+      doneSel: Shaped<string[]>
+      doneConfirm: boolean
+      doneUndo: Shaped<DoneStep[] | null>
     }
   }
 }

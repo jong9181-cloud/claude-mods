@@ -1,6 +1,7 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 
-import type { DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, Snapshot, TurnTok, WeekView } from '../types'
+import type { AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, Snapshot, TurnTok, WeekView } from '../types'
+import { BG_NAME, doneKey, elapsedText, isLive, modelTotals, treeOf } from './agents'
 import { forecastText } from './limits'
 import { barsSvg, meterSvg, shareSvg, textMeter, type Bar } from './svg'
 import {
@@ -19,6 +20,7 @@ import {
   type Level,
   LIMIT_NAME,
   LIMIT_ORDER,
+  family,
   localDay,
   MODEL_COLOR,
   MODEL_ORDER,
@@ -54,15 +56,79 @@ export type PaneData = {
   metric: Metric
   hudOn: boolean
   folded: string[]
+  agents: AgentRow[]
+  bg: BgSnap | null
 }
+
+export type PlanActions = {
+  toggle: (key: string) => Promise<void>
+  /** order: 화면에 보이는 순서의 키. 고른 줄 중 처음과 끝 사이를 모두 고른다. */
+  fillRange: (order: string[]) => Promise<void>
+  clearSel: () => Promise<void>
+  removeSel: () => Promise<void>
+  askAll: () => Promise<void>
+  cancelAll: () => Promise<void>
+  removeAll: () => Promise<void>
+  undo: () => Promise<void>
+}
+
+export type PlanData = { steps: PlanItem[]; log: DoneStep[]; sel: string[]; isConfirming: boolean; undo: DoneStep[] | null }
 
 // ── Claude 작업 상세 창 ──
 
-export function renderPlanPane($: EngineInterface, e: RenderInput<'Pane'>, steps: PlanItem[], log: DoneStep[]): JSX.Element {
-  const { Box, Text } = $.ui.resolve(e)
+export function renderPlanPane($: EngineInterface, e: RenderInput<'Pane'>, d: PlanData, act: PlanActions): JSX.Element {
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const { steps, log, sel, isConfirming, undo } = d
   const doing = steps.filter(p => p.status === 'in_progress')
   const todo = steps.filter(p => p.status === 'pending')
   const doneList = [...log].reverse()
+  const order = doneList.map(doneKey)
+  const selSet = new Set(sel.filter(k => order.includes(k)))
+  const link = (key: string, label: string, onPress: () => Promise<void>, color: 'suggestion' | 'error' | 'inactive' = 'suggestion') => (
+    <Button key={key} plain onPress={onPress}>
+      <Text size="caption" color={color} weight={color === 'error' ? 'semibold' : undefined}>
+        {label}
+      </Text>
+    </Button>
+  )
+  // 한 일 정리 줄: 확인 중 → 고른 게 있음 → 평소 순서로 바뀐다.
+  let doneTools: JSX.Element | null = null
+  if (isConfirming && doneList.length > 0) {
+    doneTools = (
+      <Box flexDirection="row" gap="md" alignItems="center" flexWrap="wrap">
+        <Text size="caption" color="warning">
+          한 일 {doneList.length}개를 모두 지울까요?
+        </Text>
+        {link('done-all-yes', '모두 지우기', act.removeAll, 'error')}
+        {link('done-all-no', '취소', act.cancelAll, 'inactive')}
+      </Box>
+    )
+  } else if (selSet.size > 0) {
+    doneTools = (
+      <Box flexDirection="row" gap="md" alignItems="center" flexWrap="wrap">
+        <Text size="caption" weight="semibold">
+          {selSet.size}개 고름
+        </Text>
+        {link('done-del', `고른 ${selSet.size}개 지우기`, act.removeSel, 'error')}
+        {selSet.size >= 2 && link('done-range', '사이도 모두 고르기', () => act.fillRange(order))}
+        {link('done-none', '고르기 취소', act.clearSel, 'inactive')}
+      </Box>
+    )
+  } else if (doneList.length > 0 || undo) {
+    doneTools = (
+      <Box flexDirection="column" gap={0}>
+        <Box flexDirection="row" gap="md" alignItems="center" flexWrap="wrap">
+          {doneList.length > 0 && link('done-all', '전체 지우기', act.askAll)}
+          {undo && link('done-undo', `되돌리기 (${undo.length}개)`, act.undo)}
+        </Box>
+        {doneList.length > 1 && (
+          <Text size="caption" color="inactive" wrap="wrap">
+            줄을 누르면 골라져요. 처음과 끝을 고른 뒤 '사이도 모두 고르기'를 누르면 범위로 잡혀요.
+          </Text>
+        )}
+      </Box>
+    )
+  }
 
   const section = (title: string, color: 'claude' | 'inactive' | 'success', count: number, body: JSX.Element) => (
     <Box key={`sec-${title}`} flexDirection="column" gap="xs" borderStyle="round" borderColor="subtle" paddingX="md" paddingY="sm">
@@ -119,24 +185,35 @@ export function renderPlanPane($: EngineInterface, e: RenderInput<'Pane'>, steps
         '한 일',
         'success',
         doneList.length,
-        doneList.length ? (
-          <Box flexDirection="column" gap="xs">
-            {doneList.map(d => (
-              <Box flexDirection="row" gap="sm" justifyContent="space-between">
-                <Box flexShrink={1}>
-                  <Text wrap="wrap" color="inactive">
-                    ● {d.content}
-                  </Text>
-                </Box>
-                <Text size="caption" color="inactive" tabular>
-                  {hhmm(d.at)}
-                </Text>
-              </Box>
-            ))}
-          </Box>
-        ) : (
-          empty('이번 세션에서 끝낸 단계가 아직 없어요.')
-        ),
+        <Box flexDirection="column" gap="sm">
+          {doneTools}
+          {doneList.length ? (
+            <Box flexDirection="column" gap="xs">
+              {doneList.map((it, i) => {
+                const key = doneKey(it)
+                const isSel = selSet.has(key)
+                return (
+                  <Box key={`dr-${i}`} flexDirection="row" gap="sm" justifyContent="space-between">
+                    <Box flexShrink={1}>
+                      <Button key={`d-${i}`} plain onPress={() => act.toggle(key)}>
+                        <Text wrap="wrap" color={isSel ? 'suggestion' : 'inactive'} weight={isSel ? 'semibold' : undefined}>
+                          {isSel ? '☑' : '●'} {it.content}
+                        </Text>
+                      </Button>
+                    </Box>
+                    <Box flexShrink={0}>
+                      <Text size="caption" color="inactive" tabular>
+                        {hhmm(it.at)}
+                      </Text>
+                    </Box>
+                  </Box>
+                )
+              })}
+            </Box>
+          ) : (
+            empty('이번 세션에서 끝낸 단계가 아직 없어요.')
+          )}
+        </Box>,
       )}
     </Box>
   )
@@ -154,7 +231,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
       isInteractive ? <Svg source={source} alt={alt} height={height} isInteractive /> : <Svg source={source} alt={alt} height={height} />
   }
   const width = e.props.bodyColumns ?? 40
-  const { now, plan: steps, turns: tlist, usage: days, scanState: sc, snap: s, forecast: fc, env: ev, week: view, metric: mt, hudOn: isHudOn, folded: foldedList } = d
+  const { now, plan: steps, turns: tlist, usage: days, scanState: sc, snap: s, forecast: fc, env: ev, week: view, metric: mt, hudOn: isHudOn, folded: foldedList, agents: arows, bg } = d
 
   const limits = [...(s?.limits ?? [])].sort((a, b) => LIMIT_ORDER.indexOf(a.kind) - LIMIT_ORDER.indexOf(b.kind))
   const current = steps.find(p => p.status === 'in_progress')
@@ -522,6 +599,15 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   const firstNo = tlist.length - recent.length + 1
   const peak = recent.reduce((m, t) => Math.max(m, t.input + t.cache + t.output), 0)
   const model = modelLabel(ev.model)
+  // 세션 비용(엔진 집계)에는 하위 에이전트 몫이 들어 있다: 메인과 에이전트로 나눠 보여 준다.
+  const agentUsd = arows.reduce((a, r) => a + (r.usd ?? 0), 0)
+  const agentTok = arows.reduce((a, r) => a + r.tokens, 0)
+  const agentSplit =
+    arows.length === 0
+      ? undefined
+      : s?.costUsd !== undefined && agentUsd > 0
+        ? `메인 ${usd(Math.max(0, s.costUsd - agentUsd))} + 하위 에이전트 ${arows.length}개 ${usd(agentUsd)} · 에이전트 토큰 ${fmt(agentTok)}(위 합계와 별도)`
+        : `하위 에이전트 ${arows.length}개 · 토큰 ${fmt(agentTok)}(위 합계와 별도)`
   const sessionRight = [model, `${tlist.length}턴`, s?.costUsd !== undefined ? usd(s.costUsd) : undefined].filter(Boolean).join(' · ')
   const sessionCard =
     tlist.length > 0
@@ -542,6 +628,11 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
               새 입력 {fmt(sumIn)} · 출력 {fmt(sumOut)} · 캐시 읽기 {fmt(sumCache)}
               {s?.costUsd !== undefined ? ` · API 환산 $${s.costUsd.toFixed(2)}` : ''}
             </Text>
+            {agentSplit && (
+              <Text size="caption" color="inactive" tabular wrap="wrap">
+                {agentSplit}
+              </Text>
+            )}
             {isGui &&
               svg(
                 barsSvg(
@@ -578,6 +669,154 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
         )
       : undefined
 
+  // ── 5. 에이전트·백그라운드 ──
+  const live = arows.filter(isLive)
+  const finished = arows.filter(r => !isLive(r)).slice(-5).reverse()
+  const bgList = bg?.list ?? []
+  // 실행 중인 것: 워크플로별로 묶고, 묶음 안에서는 부모 아래로 들여 쓴다. 너무 많으면 앞의 8개만.
+  const liveGroups: { wf?: string; items: { row: AgentRow; depth: number }[] }[] = []
+  let shownLive = 0
+  for (const wf of [undefined, ...new Set(live.map(r => r.wf).filter((x): x is string => !!x))]) {
+    const items = treeOf(live.filter(r => r.wf === wf)).slice(0, Math.max(0, 8 - shownLive))
+    if (items.length === 0) continue
+    shownLive += items.length
+    liveGroups.push({ wf, items })
+  }
+  const totals = modelTotals(arows)
+  const agentModels = MODEL_ORDER.map(k => [k, totals[k] ?? 0] as const).filter(([, v]) => v > 0.005)
+  const MARK: Record<AgentState, { icon: string; color: 'claude' | 'inactive' | 'success' | 'error' | 'warning' }> = {
+    run: { icon: '◐', color: 'claude' },
+    wait: { icon: '◌', color: 'warning' },
+    done: { icon: '✓', color: 'success' },
+    fail: { icon: '✕', color: 'error' },
+    stop: { icon: '■', color: 'inactive' },
+  }
+  const agentLine = (r: AgentRow, depth = 0) => {
+    const m = MARK[r.state]
+    const pad = depth <= 0 ? 0 : depth === 1 ? 'md' : depth === 2 ? 'lg' : 'xl'
+    const isOn = isLive(r)
+    // 윗줄은 하는 일과 경과 시간만, 아랫줄에 종류·모델·토큰·비용: 좁은 패널에서도 줄이 꺾이지 않게
+    const facts = [
+      r.wfIdx !== undefined ? `#${r.wfIdx}` : undefined,
+      r.type,
+      modelLabel(r.model),
+      r.tokens > 0 ? `${fmt(r.tokens)} 토큰` : undefined,
+      r.usd ? usd(r.usd) : undefined,
+      r.state === 'wait' ? '기다리는 중' : r.state === 'fail' ? '실패' : r.state === 'stop' ? '멈춤' : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return (
+      <Box key={`ag-${r.id}`} flexDirection="column" gap={0} paddingLeft={pad}>
+        <Box flexDirection="row" justifyContent="space-between" gap="sm">
+          <Box flexDirection="row" gap="xs" flexShrink={1}>
+            {depth > 0 && <Text color="inactive">└</Text>}
+            {r.model && family(r.model) && <Text color={MODEL_COLOR[family(r.model)!] ?? undefined}>●</Text>}
+            <Text color={m.color}>{m.icon}</Text>
+            <Text weight={isOn ? 'semibold' : 'regular'} color={isOn ? undefined : 'inactive'} wrap="truncate-end">
+              {r.desc}
+            </Text>
+          </Box>
+          <Box flexShrink={0}>
+            <Text size="caption" color="inactive" tabular>
+              {elapsedText((r.end ?? now) - r.start)}
+            </Text>
+          </Box>
+        </Box>
+        <Box paddingLeft="lg" flexDirection="column" gap={0}>
+          <Text size="caption" color="inactive" tabular wrap="truncate-end">
+            {facts}
+          </Text>
+          {isOn && r.label && (
+            <Text size="caption" color="inactive" wrap="truncate-end">
+              {r.label}
+            </Text>
+          )}
+        </Box>
+      </Box>
+    )
+  }
+  const agentsCard =
+    arows.length > 0 || bgList.length > 0
+      ? card(
+          'agents',
+          '에이전트·백그라운드',
+          live.length > 0 ? `${live.length}개 실행 중` : bgList.length > 0 ? `백그라운드 ${bgList.length}개` : '모두 끝났어요',
+          <Box flexDirection="column" gap="sm">
+            {live.length > 0 && (
+              <Box flexDirection="column" gap="xs">
+                {liveGroups.map(g => (
+                  <Box key={`wf-${g.wf ?? 'main'}`} flexDirection="column" gap="xs">
+                    {g.wf && (
+                      <Text size="caption" weight="medium" color="inactive">
+                        워크플로 {g.wf.length > 14 ? `${g.wf.slice(0, 14)}…` : g.wf} · {g.items.length}개
+                      </Text>
+                    )}
+                    {g.items.map(x => agentLine(x.row, x.depth))}
+                  </Box>
+                ))}
+                {live.length > shownLive && (
+                  <Text size="caption" color="inactive">
+                    외 {live.length - shownLive}개 실행 중
+                  </Text>
+                )}
+              </Box>
+            )}
+            {finished.length > 0 && (
+              <Box flexDirection="column" gap="xs">
+                <Text size="caption" weight="medium" color="inactive">
+                  최근 끝난 에이전트
+                </Text>
+                {finished.map(r => agentLine(r))}
+              </Box>
+            )}
+            {bgList.length > 0 && (
+              <Box flexDirection="column" gap="xs">
+                <Text size="caption" weight="medium" color="inactive">
+                  백그라운드 작업 · {hhmm(bg!.at)} 턴 끝 기준
+                </Text>
+                {bgList.map(t => (
+                  <Box key={`bg-${t.id}`} flexDirection="row" gap="xs">
+                    <Text color="suggestion">▸</Text>
+                    <Text size="caption" color="inactive">
+                      {BG_NAME[t.type] ?? t.type}
+                    </Text>
+                    <Box flexShrink={1}>
+                      <Text wrap="truncate-end">{t.desc}</Text>
+                    </Box>
+                  </Box>
+                ))}
+              </Box>
+            )}
+            {arows.length > 0 && (
+              <Box flexDirection="column" gap={0}>
+                <Text size="caption" color="inactive" wrap="wrap">
+                  이번 세션 하위 에이전트 {arows.length}개 · {fmt(agentTok)} 토큰{agentUsd > 0 ? ` · API 환산 ${usd(agentUsd)}` : ''}
+                </Text>
+                {agentModels.length > 0 && (
+                  <Box flexDirection="row" gap="md" flexWrap="wrap">
+                    {agentModels.map(([k, v]) => (
+                      <Box key={`am-${k}`} flexDirection="row" gap="xs" alignItems="center">
+                        <Text color={MODEL_COLOR[k]}>●</Text>
+                        <Text size="caption">{k}</Text>
+                        <Text size="caption" color="inactive" tabular>
+                          {usd(v)}
+                        </Text>
+                      </Box>
+                    ))}
+                  </Box>
+                )}
+              </Box>
+            )}
+          </Box>,
+          <Text size="caption" color={live.length > 0 ? 'claude' : 'inactive'} wrap="truncate-end">
+            {live.length > 0
+              ? `◐ ${live.length}개 실행 중 · ${live.map(r => r.desc).join(', ')}`
+              : `${arows.length > 0 ? `에이전트 ${arows.length}개 끝남${agentUsd > 0 ? ` · ${usd(agentUsd)}` : ''}` : ''}${arows.length > 0 && bgList.length > 0 ? ' · ' : ''}${bgList.length > 0 ? `백그라운드 ${bgList.length}개` : ''}`}
+          </Text>,
+        )
+      : undefined
+
   // ── 바닥줄: 새로고침과 HUD 켜고 끄기 ──
   const footer = (
     <Box key="footer" flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs">
@@ -604,10 +843,12 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
   return (
     <Box flexDirection="column" gap="md">
       {isPlanActive && planCard}
+      {live.length > 0 && agentsCard}
       {limitsCard}
       {!isPlanActive && planCard}
       {weekCard}
       {sessionCard}
+      {live.length === 0 && agentsCard}
       {footer}
     </Box>
   )

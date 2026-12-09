@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, Snapshot, TurnTok, WeekView } from '../types'
+import type { AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, Snapshot, TurnTok, WeekView } from '../types'
+import { bgOf, doneKey, isBusy, mergeAgents, reportState, type WfTag } from './agents'
 import { renderHud } from './hud'
 import { readEnv, readLimits } from './limits'
-import { renderMainPane, renderPlanPane, type PaneActions } from './pane'
+import { renderMainPane, renderPlanPane, type PaneActions, type PlanActions } from './pane'
 import { claimLock, exclusive, follow, mem, planScan, resetMem, scanStep, type ScanSink } from './scan'
 import { PANE, PLAN_PANE, STORE } from './util'
 
@@ -22,6 +23,15 @@ const week = atom({ plugin: 'work-board', key: 'week' } as const, 'this' as Week
 const metric = atom({ plugin: 'work-board', key: 'metric' } as const, 'cost' as Metric)
 const hudOn = atom({ plugin: 'work-board', key: 'hudOn' } as const, true as boolean)
 const folded = atom({ plugin: 'work-board', key: 'folded' } as const, [] as string[], { shape: 'fold-1' })
+const agents = atom({ plugin: 'work-board', key: 'agents' } as const, [] as AgentRow[], { shape: 'agents-1' })
+const bg = atom({ plugin: 'work-board', key: 'bg' } as const, null as BgSnap | null, { shape: 'bg-1' })
+// 한 일 지우기: 고른 줄, 전체 지우기 확인 중인지, 마지막으로 지운 것(되돌리기용)
+const doneSel = atom({ plugin: 'work-board', key: 'doneSel' } as const, [] as string[], { shape: 'dsel-1' })
+const doneConfirm = atom({ plugin: 'work-board', key: 'doneConfirm' } as const, false as boolean)
+const doneUndo = atom({ plugin: 'work-board', key: 'doneUndo' } as const, null as DoneStep[] | null, { shape: 'dundo-1' })
+
+// 에이전트 목록을 마지막으로 읽은 때와, 실행 중인 게 있는지(있으면 3초, 없으면 30초마다 읽는다)
+const ag = { at: 0, hasLive: false, wf: {} as Record<string, WfTag> }
 
 function makeSink($: EngineInterface): ScanSink {
   return {
@@ -45,6 +55,20 @@ async function refreshEnv($: EngineInterface): Promise<void> {
   await update($, env, () => v)
 }
 
+/** 엔진의 에이전트 목록을 읽어 바뀐 게 있을 때만 화면 상태를 고친다. */
+async function refreshAgents($: EngineInterface, now: number): Promise<void> {
+  ag.at = now
+  const list = await $.agent.list().catch(() => null)
+  if (!list) return
+  const prev = await read($, agents)
+  const merged = mergeAgents(prev, list, now, ag.wf)
+  ag.hasLive = merged.some(isBusy)
+  // 목록에서 빠진 에이전트의 워크플로 표시는 지운다(아직 목록에 안 오른 새 에이전트 것은 남긴다).
+  const kept = new Set(merged.map(r => r.id))
+  for (const r of prev) if (!kept.has(r.id)) delete ag.wf[r.id]
+  if (JSON.stringify(merged) !== JSON.stringify(prev)) await update($, agents, () => merged)
+}
+
 /** 타이머가 부르는 일: 기록 읽기(잠금을 쥔 세션만) 또는 받아 보기, 한도(1분)·환경(30초) 새로고침 */
 async function tick($: EngineInterface): Promise<void> {
   if (mem.isTickWaiting) return
@@ -64,6 +88,7 @@ async function tick($: EngineInterface): Promise<void> {
       mem.envAt = now
       await refreshEnv($)
     }
+    if (now - ag.at > (ag.hasLive ? 3_000 : 30_000)) await refreshAgents($, now)
   })
 }
 
@@ -75,6 +100,7 @@ async function refreshNow($: EngineInterface, chunks: number, isForced = false):
     await refreshLimits($, now)
     mem.envAt = now
     await refreshEnv($)
+    await refreshAgents($, now)
     if (await claimLock($, now)) {
       if (mem.queue.length === 0 && (isForced || now - mem.plannedAt > 30_000)) await planScan($, now)
       await scanStep($, chunks, now)
@@ -95,21 +121,34 @@ async function setMetric($: EngineInterface, m: Metric): Promise<void> {
   await $.store.set(STORE.metric, m)
 }
 
-/** 끝난 단계를 이번 세션의 한 일 목록에 더한다(같은 내용은 한 번만). */
-async function logDone($: EngineInterface, steps: PlanItem[]): Promise<void> {
-  const finished = steps.filter(p => p.status === 'completed').map(p => p.content)
+/**
+ * 이번에 새로 끝난 단계만 한 일 목록에 더한다. 이미 끝나 있던 단계는 다시 넣지 않아서,
+ * 한 일을 지운 뒤에도 같은 계획의 단계가 되살아나지 않는다.
+ */
+async function logDone($: EngineInterface, before: PlanItem[], after: PlanItem[]): Promise<void> {
+  const wasDone = new Set(before.filter(p => p.status === 'completed').map(p => p.content))
+  const finished = after.filter(p => p.status === 'completed' && !wasDone.has(p.content)).map(p => p.content)
   if (finished.length === 0) return
   const now = await $.clock.now()
-  await update($, doneLog, list => {
-    const seen = new Set(list.map(d => d.content))
-    return [...list, ...finished.filter(c => !seen.has(c)).map(content => ({ content, at: now }))].slice(-100)
-  })
+  await update($, doneLog, list => [...list, ...finished.map(content => ({ content, at: now }))].slice(-200))
+}
+
+/** 한 일에서 keys에 든 줄을 지우고, 지운 것을 되돌리기용으로 남긴다. */
+async function removeDone($: EngineInterface, keys: Set<string> | 'all'): Promise<void> {
+  const list = await read($, doneLog)
+  const gone = list.filter(d => keys === 'all' || keys.has(doneKey(d)))
+  if (gone.length === 0) return
+  await update($, doneLog, l => l.filter(d => !(keys === 'all' || keys.has(doneKey(d)))))
+  await update($, doneUndo, () => gone)
+  await update($, doneSel, () => [])
+  await update($, doneConfirm, () => false)
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'board', description: '업무판 열기 · /board hud on|off 로 입력창 위 HUD 켜고 끄기' })
     resetMem((e as unknown as { cwd?: string }).cwd, await $.clock.now(), makeSink($))
+    ag.at = 0
     const savedHud = await $.store.get(STORE.hud)
     if (typeof savedHud === 'boolean') await update($, hudOn, () => savedHud)
     const savedMetric = await $.store.get(STORE.metric)
@@ -140,7 +179,7 @@ export const register: Register = on => {
       start?: number
     }
     const ok = (s: unknown): PlanStatus => (s === 'completed' || s === 'in_progress' ? s : 'pending')
-    if (Array.isArray(a.items)) await logDone($, await read($, plan))
+    const before = await read($, plan)
     await update($, plan, list => {
       if (Array.isArray(a.items)) {
         return a.items.map(it => ({ content: String(it.content ?? ''), status: ok(it.status) }))
@@ -162,14 +201,16 @@ export const register: Register = on => {
       }
       return out
     })
-    await logDone($, await read($, plan))
+    await logDone($, before, await read($, plan))
 
     return next(e)
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'mcp__ccd_turn__wrap_up' }, async ($, e, next) => {
-    await update($, plan, list => list.map(p => ({ ...p, status: 'completed' as const })))
-    await logDone($, await read($, plan))
+    // 마무리: 진행 중이던 단계만 끝난 것으로 본다. 손대지 않은 단계는 할 일로 남긴다.
+    const before = await read($, plan)
+    await update($, plan, list => list.map(p => (p.status === 'in_progress' ? { ...p, status: 'completed' as const } : p)))
+    await logDone($, before, await read($, plan))
 
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -178,6 +219,7 @@ export const register: Register = on => {
     const done = await next(e)
     const ev = e as unknown as { agentId?: string; usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null } }
     const now = await $.clock.now()
+    if (ev.agentId) ag.at = 0
     if (!ev.agentId && ev.usage) {
       const input = (ev.usage.input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0)
       const cache = ev.usage.cache_read_input_tokens ?? 0
@@ -190,6 +232,49 @@ export const register: Register = on => {
     return done
   }).catch(($, e, next) => next(e))
 
+  // 에이전트가 뜨면 바로 자주 읽기 시작한다(목록에 오르기까지 조금 걸린다).
+  on('agent.spawn', async ($, e, next) => {
+    const r = await next(e)
+    const id = (r as { agentId?: string }).agentId
+    if (id && e.workflow) {
+      const tag: WfTag = { run: e.workflow.runId, idx: e.workflow.agentIndex }
+      ag.wf[id] = tag
+      await update($, agents, list => list.map(x => (x.id === id ? { ...x, wf: tag.run, wfIdx: tag.idx } : x)))
+    }
+    ag.at = 0
+    ag.hasLive = true
+    return r
+  }).catch(($, e, next) => next(e))
+
+  // 에이전트가 끝나면 어떻게 끝났는지(완료·실패·멈춤) 적어 둔다. 보고 내용은 건드리지 않는다.
+  on('agent.report', async ($, e, next) => {
+    const r = await next(e)
+    const now = await $.clock.now()
+    const state = reportState(e.status)
+    let isKnown = false
+    await update($, agents, list =>
+      list.map(a => {
+        if (a.id !== e.agentId) return a
+        isKnown = true
+        return { ...a, state, end: a.end ?? now }
+      }),
+    )
+    if (!isKnown) ag.at = 0
+    return r
+  }).catch(($, e, next) => next(e))
+
+  // 메인 턴이 끝날 때 엔진이 알려 주는 백그라운드 작업(셸·모니터 등)
+  on('classic.Stop', async ($, e, next) => {
+    const r = await next(e)
+    const list = bgOf((e as unknown as { background_tasks?: unknown }).background_tasks)
+    const prev = await read($, bg)
+    if (list.length > 0 || (prev?.list.length ?? 0) > 0) {
+      const now = await $.clock.now()
+      await update($, bg, () => ({ at: now, list }))
+    }
+    return r
+  }).catch(($, e, next) => next(e))
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (!(await read($, hudOn))) return next(e)
     const el = renderHud($, e, {
@@ -198,11 +283,50 @@ export const register: Register = on => {
       forecast: await read($, forecast),
       env: await read($, env),
       plan: await read($, plan),
+      agents: await read($, agents),
     })
     return el ?? next(e)
   })
 
-  on('ui.render', { component: 'Pane', requestId: PLAN_PANE }, async ($, e) => renderPlanPane($, e, await read($, plan), await read($, doneLog)))
+  on('ui.render', { component: 'Pane', requestId: PLAN_PANE }, async ($, e) => {
+    const act: PlanActions = {
+      toggle: async key => {
+        await update($, doneConfirm, () => false)
+        await update($, doneSel, l => (l.includes(key) ? l.filter(k => k !== key) : [...l, key]))
+      },
+      fillRange: async order => {
+        const sel = await read($, doneSel)
+        const idx = order.map((k, i) => (sel.includes(k) ? i : -1)).filter(i => i >= 0)
+        if (idx.length < 2) return
+        await update($, doneSel, () => order.slice(Math.min(...idx), Math.max(...idx) + 1))
+      },
+      clearSel: async () => {
+        await update($, doneSel, () => [])
+      },
+      removeSel: async () => removeDone($, new Set(await read($, doneSel))),
+      askAll: async () => {
+        await update($, doneSel, () => [])
+        await update($, doneConfirm, () => true)
+      },
+      cancelAll: async () => {
+        await update($, doneConfirm, () => false)
+      },
+      removeAll: async () => removeDone($, 'all'),
+      undo: async () => {
+        const back = await read($, doneUndo)
+        if (!back) return
+        await update($, doneLog, l => [...l, ...back].sort((x, y) => x.at - y.at))
+        await update($, doneUndo, () => null)
+      },
+    }
+    return renderPlanPane($, e, {
+      steps: await read($, plan),
+      log: await read($, doneLog),
+      sel: await read($, doneSel),
+      isConfirming: await read($, doneConfirm),
+      undo: await read($, doneUndo),
+    }, act)
+  })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const act: PaneActions = {
@@ -233,6 +357,8 @@ export const register: Register = on => {
         metric: await read($, metric),
         hudOn: await read($, hudOn),
         folded: await read($, folded),
+        agents: await read($, agents),
+        bg: await read($, bg),
       },
       act,
     )

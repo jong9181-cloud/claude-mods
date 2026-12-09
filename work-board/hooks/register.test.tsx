@@ -84,7 +84,7 @@ function base64(b: number[]): string {
   return out
 }
 
-type Opts = { burn?: unknown; lock?: unknown; hist?: unknown; file?: string }
+type Opts = { burn?: unknown; lock?: unknown; hist?: unknown; file?: string; agents?: unknown[] }
 type Spy = { reads: number; opened: string[]; sets: { key: string; value: any }[] }
 
 function engine(on: any, o: Opts = {}): Spy {
@@ -143,6 +143,10 @@ function engine(on: any, o: Opts = {}): Spy {
   on('tool.call', () => ({ result: {} }))
   on('turn.complete', () => ({ text: '' }))
   on('command.run', () => ({ text: '' }))
+  on('agent.list', () => ({ value: o.agents ?? [] }))
+  on('agent.report', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  on('agent.spawn', (_: unknown, e: { workflow?: { agentIndex: number } }) => ({ model: 'claude-haiku-5-5', agentId: e.workflow ? `w${e.workflow.agentIndex}` : 'sp' }))
+  on('classic.Stop', () => ({}))
   return spy
 }
 
@@ -380,5 +384,169 @@ test('a line longer than 4 MiB is skipped and an unfinished last line waits, wit
   await ui.press({ key: 'refresh' })
   // A $0.80 + B $1.40. 긴 줄을 건너뛰며 자리가 어긋나면 B를 놓치고, C를 미리 세면 $6.20이 된다.
   expect(await text(ui, /^\$2\.20$/)).toBe('$2.20')
+  await ui.unmount()
+})
+
+// ── 하위 에이전트·백그라운드 ──
+
+const agentInfo = (o: Record<string, unknown>) => ({
+  id: 'a1',
+  description: '코드 훑기',
+  type: 'Explore',
+  status: 'running',
+  kind: 'local_agent',
+  taskStatus: 'running',
+  label: 'Reading hooks/scan.ts',
+  startTime: NOW - 80_000,
+  cwd: '/repo',
+  model: 'claude-haiku-5-5',
+  tokenCount: 0,
+  tokenSamples: [],
+  hasRow: true,
+  usage: [{ input_tokens: 2000, cache_read_input_tokens: 18000, cache_creation_input_tokens: 0, output_tokens: 0, model: 'claude-haiku-5-5' }],
+  cost: { usd: 0.12 },
+  ...o,
+})
+
+test('running subagents get their own card, a HUD slot and their share of the session cost', async ($, on) => {
+  const agents = [agentInfo({}), agentInfo({ id: 'a2', description: '테스트 돌리기', type: 'general-purpose', status: 'completed', taskStatus: 'completed', startTime: NOW - 600_000, cost: { usd: 0.3 } })]
+  engine(on, { agents })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^▾ 에이전트·백그라운드$/)).toBe('▾ 에이전트·백그라운드')
+  expect(await text(ui, /개 실행 중$/)).toBe('1개 실행 중')
+  expect(await text(ui, /^코드 훑기$/)).toBe('코드 훑기')
+  expect(await text(ui, /^1분 20초$/)).toBe('1분 20초')
+  expect(await text(ui, /^Explore · /)).toBe('Explore · Haiku 5.5 · 20K 토큰 · $0.12')
+  expect(await text(ui, /^Reading hooks/)).toBe('Reading hooks/scan.ts')
+  expect(await text(ui, /^최근 끝난 에이전트$/)).toBeTruthy()
+  // 세션 비용 $1.23 중 에이전트 몫 $0.42
+  expect(await text(ui, /^메인 /)).toContain('메인 $0.81 + 하위 에이전트 2개 $0.42')
+  await ui.unmount()
+
+  const band = await $.ui.mount(BAND(200))
+  expect(await text(band, /⚙ 에이전트/)).toContain('│ ⚙ 에이전트 1')
+  await band.unmount()
+})
+
+test('a failed report sticks after the agent leaves the list', async ($, on) => {
+  const agents: unknown[] = [agentInfo({})]
+  engine(on, { agents })
+  await start($)
+  await $.agent.report({ agentId: 'a1', subagentType: 'Explore', provider: { kind: 'core' }, status: 'failed', text: '' } as never)
+  agents.length = 0
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await text(ui, /^모두 끝났어요$/)).toBe('모두 끝났어요')
+  expect(await text(ui, /^Explore · /)).toContain('실패')
+  expect(await ui.find({ type: 'Text', text: /^Reading hooks/ })).toBeFalsy()
+  await ui.unmount()
+  const band = await $.ui.mount(BAND(200))
+  expect(await band.find({ type: 'Text', text: /⚙/ })).toBeFalsy()
+  await band.unmount()
+})
+
+test('background shells from the end of a turn are listed, subagents left to the agent list', async ($, on) => {
+  engine(on)
+  await start($)
+  await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [
+      { id: 'b1', type: 'shell', status: 'running', description: 'dev server', command: 'npm run dev' },
+      { id: 'b2', type: 'subagent', status: 'running', description: '다른 에이전트', agent_type: 'Explore' },
+    ],
+  } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await text(ui, /^백그라운드 1개$/)).toBe('백그라운드 1개')
+  expect(await text(ui, /^npm run dev$/)).toBe('npm run dev')
+  expect(await text(ui, /^셸$/)).toBe('셸')
+  expect(await ui.find({ type: 'Text', text: /다른 에이전트/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+// ── 한 일 정리 ──
+
+const DETAIL = { ...PANE, requestId: 'work-board-plan', props: { ...PANE.props, title: 'Claude 작업' }, surface: 'desktop' } as const
+const plan = (items: [string, string][]) => ({ tool: 'mcp__ccd_turn__update_plan', items: items.map(([content, status]) => ({ content, status })) }) as never
+
+test('wrapping up finishes only the running step and leaves untouched steps to do', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(plan([['구현', 'completed'], ['테스트', 'in_progress'], ['올리기', 'pending']]))
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'x' } as never)
+  const ui = await $.ui.mount(DETAIL)
+  expect(await text(ui, /테스트/)).toContain('●')
+  expect(await text(ui, /올리기/)).toContain('○')
+  await ui.unmount()
+})
+
+test('done steps can be cleared all at once, by a picked range, and undone', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(plan([['가', 'completed'], ['나', 'completed'], ['다', 'completed'], ['라', 'completed'], ['마', 'in_progress']]))
+  const ui = await $.ui.mount(DETAIL)
+  // 최신이 위: 라 다 나 가. 라(0)와 나(2)를 고르고 사이를 채우면 라·다·나
+  await ui.press({ key: 'd-0' })
+  await ui.press({ key: 'd-2' })
+  expect(await text(ui, /개 고름$/)).toBe('2개 고름')
+  await ui.press({ key: 'done-range' })
+  expect(await text(ui, /개 고름$/)).toBe('3개 고름')
+  await ui.press({ key: 'done-del' })
+  expect(await ui.find({ type: 'Text', text: /나$/ })).toBeFalsy()
+  expect(await text(ui, /가$/)).toContain('●')
+  // 다음 계획 갱신이 와도 지운 줄이 되살아나지 않는다.
+  await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', advance: true } as never)
+  expect(await ui.find({ type: 'Text', text: /나$/ })).toBeFalsy()
+  expect(await text(ui, /마$/)).toContain('●')
+  // 전체 지우기는 한 번 더 묻는다.
+  await ui.press({ key: 'done-all' })
+  expect(await text(ui, /모두 지울까요/)).toBe('한 일 2개를 모두 지울까요?')
+  await ui.press({ key: 'done-all-yes' })
+  expect(await text(ui, /끝낸 단계가 아직 없어요/)).toBeTruthy()
+  await ui.press({ key: 'done-undo' })
+  expect(await text(ui, /가$/)).toContain('●')
+  expect(await text(ui, /마$/)).toContain('●')
+  await ui.unmount()
+})
+
+test('nested and workflow agents are grouped, with cost split by model', async ($, on) => {
+  const agents: unknown[] = [
+    agentInfo({}),
+    agentInfo({
+      id: 'a3',
+      description: '하위 조사',
+      parentId: 'a1',
+      model: 'claude-sonnet-5-5',
+      startTime: NOW - 30_000,
+      usage: [{ input_tokens: 100_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0, model: 'claude-sonnet-5-5' }],
+      cost: { usd: 0.2 },
+    }),
+  ]
+  engine(on, { agents })
+  await start($)
+  await $.agent.spawn({ tool_use_id: '', prompt: 'p', description: '검토', subagentType: 'general-purpose', provider: { kind: 'core' }, parentModel: 'x', background: true, fork: false, workflow: { runId: 'wf_abc', agentIndex: 2 } } as never)
+  agents.push(agentInfo({ id: 'w2', description: '검토', type: 'general-purpose', model: 'claude-opus-5-5', startTime: NOW - 10_000, usage: [], cost: { usd: 0.5 } }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  expect(await text(ui, /개 실행 중$/)).toBe('3개 실행 중')
+  expect(await text(ui, /^워크플로 /)).toBe('워크플로 wf_abc · 1개')
+  expect(await text(ui, /^#2 · /)).toContain('general-purpose')
+  expect(await text(ui, /^└$/)).toBe('└')
+  // 모델별: Haiku $0.12, Sonnet $0.20, Opus $0.50(사용 기록이 없어 엔진 비용을 지금 모델에)
+  expect(await text(ui, /^\$0\.50$/)).toBe('$0.50')
+  expect(await text(ui, /^\$0\.20$/)).toBe('$0.20')
+  await ui.unmount()
+})
+
+test('an agent resumed after it finished shows as running again', async ($, on) => {
+  const agents: unknown[] = [agentInfo({ status: 'completed', taskStatus: 'completed' })]
+  engine(on, { agents })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^모두 끝났어요$/)).toBe('모두 끝났어요')
+  agents[0] = agentInfo({ status: 'running' })
+  // 끝난 지 5초 안쪽이면 목록이 늦게 따라온 것으로 보고 그대로 둔다.
+  await ui.press({ key: 'refresh' })
+  expect(await text(ui, /^모두 끝났어요$/)).toBe('모두 끝났어요')
   await ui.unmount()
 })

@@ -915,3 +915,21 @@ test('the update button checks GitHub and shows the result', async ($, on) => {
   expect(await text(ui, /최신 버전\(v9\.9\.9\)/)).toBeTruthy()
   await ui.unmount()
 })
+
+// ── 작업 목록 없이 일하는 세션 ──
+test('without a task list the work card shows the commands Claude is running', async ($, on) => {
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '' } }))
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  engine(on)
+  await start($)
+  await $.turn.start({ text: 'go', turnId: 't2' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'git push', description: 'Format, commit, push' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/src/film.html' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /부터 작업 중/)).toBeTruthy()
+  expect(await text(ui, /^Format, commit, push$/)).toBe('Format, commit, push')
+  expect(await text(ui, /^읽기 film\.html$/)).toBe('읽기 film.html')
+  await $.turn.complete({ reason: 'answer', answer: '', text: '', turnId: 't2' } as never)
+  expect(await text(ui, /마지막 턴에서 한 일/)).toBeTruthy()
+  await ui.unmount()
+})

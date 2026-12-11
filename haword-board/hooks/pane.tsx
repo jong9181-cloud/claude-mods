@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 
-import type { AgentGone, AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, ShareBy, TurnSum, ShareView, Snapshot, TurnTok, WeekView } from '../types'
+import type { Activity, AgentGone, AgentRow, AgentState, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, ScanState, ShareBy, TurnSum, ShareView, Snapshot, TurnTok, WeekView } from '../types'
 import { BG_NAME, doneKey, elapsedText, isLive, modelTotals, RECENT_MS, treeOf } from './agents'
 import { forecastText } from './limits'
 import { barsSvg, donutSvg, meterSvg, shareSvg, textMeter, type Bar } from './svg'
@@ -59,6 +59,8 @@ export type PaneData = {
   doneLog: DoneStep[]
   turns: TurnTok[]
   turnSum: TurnSum
+  /** 지금 하는 일(작업 목록이 없어도) */
+  activity?: Activity
   usage: Record<string, DayUse>
   scanState: ScanState
   snap: Snapshot | null
@@ -439,7 +441,11 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     )
   } else {
     // 작업 목록이 아직 없어도 카드는 둔다: 한 일을 보거나, 목록이 생기면 여기 뜬다는 걸 알 수 있게.
+    // 목록 없이 일하는 세션(클라우드 등)은 이번 턴의 도구 호출을 대신 보여 준다.
     const doneN = d.doneLog.length
+    const act0 = d.activity ?? { isWorking: false, since: 0, steps: [] }
+    const actSteps = act0.steps
+    const runStep = [...actSteps].reverse().find(st => st.state === 'run') ?? actSteps[actSteps.length - 1]
     planCard = card(
       'plan',
       'Claude 작업',
@@ -448,10 +454,35 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
           자세히 보기 ↗
         </Text>
       </Button>,
-      <Text size="caption" color="inactive" wrap="wrap">
-        {doneN > 0 ? `지금 진행 중인 작업 목록은 없어요 · 이번 세션에 끝낸 일 ${doneN}개` : 'Claude가 작업 목록을 만들면 여기에 진행 상황이 떠요.'}
-      </Text>,
-      undefined,
+      actSteps.length > 0 ? (
+        <Box flexDirection="column" gap="xs">
+          <Text size="caption" color={act0.isWorking ? 'claude' : 'inactive'} wrap="truncate-end">
+            {act0.isWorking ? `◐ ${hhmm(act0.since)}부터 작업 중 · 작업 목록 없이 진행해서 하는 일을 바로 보여 줘요` : `마지막 턴에서 한 일${doneN > 0 ? ` · 이번 세션에 끝낸 단계 ${doneN}개` : ''}`}
+          </Text>
+          {actSteps.slice(-5).map(st => (
+            <Box key={`act-${st.id}`} flexDirection="row" gap="sm">
+              <Text size="caption" color={st.state === 'run' ? 'claude' : st.state === 'fail' ? 'error' : 'success'}>
+                {st.state === 'run' ? '◐' : st.state === 'fail' ? '✕' : '✓'}
+              </Text>
+              <Text size="caption" color={st.state === 'run' ? undefined : 'inactive'} wrap="truncate-end">
+                {st.text}
+              </Text>
+              <Text size="caption" color="inactive" tabular>
+                {hhmm(st.at)}
+              </Text>
+            </Box>
+          ))}
+        </Box>
+      ) : (
+        <Text size="caption" color="inactive" wrap="wrap">
+          {doneN > 0 ? `지금 진행 중인 작업 목록은 없어요 · 이번 세션에 끝낸 일 ${doneN}개` : 'Claude가 작업 목록을 만들거나 도구를 쓰기 시작하면 여기에 진행 상황이 떠요.'}
+        </Text>
+      ),
+      act0.isWorking && runStep ? (
+        <Text size="caption" color="claude" wrap="truncate-end">
+          ◐ {runStep.text}
+        </Text>
+      ) : undefined,
     )
   }
 
@@ -1100,7 +1131,7 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
     ) : undefined
 
   // 진행 중인 작업이 있으면 맨 위, 끝났으면 한도 아래
-  const isPlanActive = steps.some(p => p.status !== 'completed')
+  const isPlanActive = steps.some(p => p.status !== 'completed') || (steps.length === 0 && !!d.activity?.isWorking)
   return (
     <Box flexDirection="column" gap="md">
       {d.oldMod && (

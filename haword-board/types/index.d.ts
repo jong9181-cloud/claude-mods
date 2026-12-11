@@ -7,6 +7,9 @@ export type DoneStep = { content: string; at: number }
 export type TurnTok = { at: number; input: number; cache: number; output: number }
 /** 이번 세션 전체 턴 수와 토큰 합계(막대용 턴 기록은 최근 것만 남는다) */
 export type TurnSum = { n: number; input: number; cache: number; output: number }
+/** 작업 목록이 없어도 보이는 지금 하는 일: 이번 턴의 도구 호출 */
+export type ActStep = { id: string; text: string; at: number; state: 'run' | 'ok' | 'fail' }
+export type Activity = { isWorking: boolean; since: number; steps: ActStep[] }
 /**
  * 하루치 사용량: 입력, 캐시 쓰기, 캐시 읽기, 출력 토큰,
  * m은 모델 계열별 토큰, c는 API 가격으로 환산한 달러, mc는 모델 계열별 달러
@@ -73,6 +76,7 @@ declare module 'claude-code' {
       doneLog: Shaped<DoneStep[]>
       turns: Shaped<TurnTok[]>
       turnSum: Shaped<TurnSum>
+      activity: Shaped<Activity>
       usage: Shaped<Record<string, DayUse>>
       scanState: Shaped<ScanState>
       snap: Shaped<Snapshot | null>

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentGone, AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, ShareBy, TurnSum, ShareView, Snapshot, TurnTok, WeekView } from '../types'
+import type { Activity, AgentGone, AgentRow, BgSnap, DayUse, DoneStep, Env, Forecast, Metric, PlanItem, PlanStatus, ScanState, ShareBy, TurnSum, ShareView, Snapshot, TurnTok, WeekView } from '../types'
 import { addGone, bgOf, doneKey, isBusy, isLive, mergeAgents, NO_GONE, reportState, type WfTag } from './agents'
 import { renderHud } from './hud'
 import { readEnv, readLimits } from './limits'
@@ -16,6 +16,7 @@ const plan = atom({ plugin: 'haword-board', key: 'plan' } as const, [] as PlanIt
 const doneLog = atom({ plugin: 'haword-board', key: 'doneLog' } as const, [] as DoneStep[], { shape: 'done-1' })
 const turns = atom({ plugin: 'haword-board', key: 'turns' } as const, [] as TurnTok[], { shape: 'turns-2' })
 // 턴 막대는 최근 60턴만 두고, 턴 수와 토큰 합계는 여기에 따로 계속 더한다.
+const activity = atom({ plugin: 'haword-board', key: 'activity' } as const, { isWorking: false, since: 0, steps: [] } as Activity, { shape: 'act-1' })
 const turnSum = atom({ plugin: 'haword-board', key: 'turnSum' } as const, { n: 0, input: 0, cache: 0, output: 0 } as TurnSum, { shape: 'tsum-1' })
 const usage = atom({ plugin: 'haword-board', key: 'usage' } as const, {} as Record<string, DayUse>, { shape: 'usage-4' })
 const scanState = atom({ plugin: 'haword-board', key: 'scanState' } as const, { busy: false, files: 0, done: 0, role: 'scan' } as ScanState, { shape: 'scan-2' })
@@ -63,6 +64,43 @@ async function doUpdate($: EngineInterface): Promise<void> {
 }
 
 // 이름을 바꾸기 전(work-board)의 업무판이 같이 켜져 있으면 패널·HUD·/board가 두 벌이 된다: 알려 준다.
+let stepSeq = 0
+const SILENT = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'ToolSearch', 'mcp__ccd_turn__update_plan', 'mcp__ccd_turn__wrap_up'])
+const fileName = (p: unknown) => (typeof p === 'string' ? (p.split(String.fromCharCode(92)).join('/').split('/').pop() ?? '') : '')
+const cut = (t: string, n = 70) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
+/** 도구 호출 한 번을 한 줄로: Bash는 Claude가 붙인 설명, 파일 도구는 파일 이름 */
+export function stepText(e: Record<string, unknown>): string | undefined {
+  const tool = typeof e.tool === 'string' ? e.tool : ''
+  if (!tool || SILENT.has(tool) || tool.endsWith('__update_plan') || tool.endsWith('__wrap_up')) return undefined
+  const str = (k: string) => (typeof e[k] === 'string' ? (e[k] as string).trim() : '')
+  switch (tool) {
+    case 'Bash':
+    case 'PowerShell':
+      return cut(str('description') || str('command').split('\n')[0] || '명령 실행')
+    case 'Read':
+      return `읽기 ${fileName(e.file_path)}`
+    case 'Edit':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+      return `수정 ${fileName(e.file_path ?? e.notebook_path)}`
+    case 'Write':
+      return `작성 ${fileName(e.file_path)}`
+    case 'Grep':
+      return cut(`찾기 "${str('pattern')}"`)
+    case 'Glob':
+      return cut(`파일 찾기 ${str('pattern')}`)
+    case 'Agent':
+    case 'Task':
+      return cut(`에이전트 · ${str('description') || '하위 작업'}`)
+    case 'WebFetch':
+      return '웹 페이지 읽기'
+    case 'WebSearch':
+      return cut(`웹 검색 · ${str('query')}`)
+    default:
+      return cut(tool.startsWith('mcp__') ? tool.split('__').slice(2).join(' ') || tool : tool)
+  }
+}
+
 let tickN = 0
 async function checkOldMod($: EngineInterface): Promise<void> {
   const cmds = await $.command.list().catch(() => [])
@@ -340,6 +378,33 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   // CLI · VS Code · 클라우드 세션의 할 일 도구도 같은 'Claude 작업'으로 비춘다.
+  // ── 지금 하는 일: 작업 목록을 만들지 않는 세션(클라우드 등)에서도 진행이 보이게 ──
+  on('turn.start', async ($, e, next) => {
+    const r = await next(e)
+    if (!e.agentId) {
+      const now = await $.clock.now()
+      await update($, activity, () => ({ isWorking: true, since: now, steps: [] }))
+    }
+    return r
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', async ($, e, next) => {
+    const text = (e as { agentId?: string }).agentId ? undefined : stepText(e as unknown as Record<string, unknown>)
+    if (!text) return next(e)
+    const now = await $.clock.now()
+    const id = `${now}-${++stepSeq}`
+    await update($, activity, a => ({ isWorking: true, since: a.isWorking ? a.since : now, steps: [...a.steps, { id, text, at: now, state: 'run' as const }].slice(-8) }))
+    const mark = (state: 'ok' | 'fail') => update($, activity, a => ({ ...a, steps: a.steps.map(s => (s.id === id ? { ...s, state } : s)) }))
+    try {
+      const r = await next(e)
+      await mark(r.isError ? 'fail' : 'ok')
+      return r
+    } catch (err) {
+      await mark('fail')
+      throw err
+    }
+  }).catch(($, e, next) => next(e))
+
   on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => {
     const r = await next(e)
     const todos = (e as unknown as { todos?: { content?: unknown; status?: unknown }[] }).todos
@@ -395,6 +460,7 @@ export const register: Register = on => {
     const done = await next(e)
     const ev = e as unknown as { agentId?: string; usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null } }
     const now = await $.clock.now()
+    if (!ev.agentId) await update($, activity, a => (a.isWorking ? { ...a, isWorking: false, steps: a.steps.map(x => (x.state === 'run' ? { ...x, state: 'ok' as const } : x)) } : a))
     if (ev.agentId) {
       // 하위 에이전트의 턴: 에이전트 목록만 곧 다시 읽는다.
       ag.at = 0
@@ -559,6 +625,7 @@ export const register: Register = on => {
         now: await $.clock.now(),
         plan: await read($, plan),
         doneLog: await read($, doneLog),
+        activity: await read($, activity),
         turns: await read($, turns),
         turnSum: await read($, turnSum),
         usage: await read($, usage),

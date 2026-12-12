@@ -53,7 +53,7 @@ export async function runUpdate($: EngineInterface, latest: string): Promise<Upd
   try {
     await $.process.run([exe, 'plugin', 'marketplace', 'update', MARKET], { timeoutMs: 120_000 }).catch(() => undefined)
     const r = await $.process.run([exe, 'plugin', 'update', PLUGIN_ID], { timeoutMs: 180_000 })
-    if (r.exitCode === 0) return { state: 'done', latest, msg: `v${latest}로 업데이트했어요. Claude Code를 다시 시작하면(또는 /reload-plugins) 적용돼요.` }
+    if (r.exitCode === 0) return { state: 'done', latest, msg: `v${latest}로 업데이트했어요. Claude Code를 다시 시작하거나 /reload-plugins 하면 적용돼요(원격·클라우드 세션은 새 세션부터).` }
     const why = (r.stderr || r.stdout).trim().split('\n').pop() ?? ''
     return { state: 'error', latest, msg: `업데이트하지 못했어요${why ? `: ${why.slice(0, 160)}` : ''}. 터미널에서 claude plugin update ${PLUGIN_ID} 를 실행해 주세요.` }
   } catch {

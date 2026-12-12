@@ -857,9 +857,13 @@ export function renderMainPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pa
               </Text>
             </Box>
             <Text size="caption" color="inactive" tabular wrap="wrap">
-              새 입력 {fmt(sumIn)} · 출력 {fmt(sumOut)} · 캐시 읽기 {fmt(sumCache)}
-              {s?.costUsd !== undefined ? ` · API 환산 $${s.costUsd.toFixed(2)}` : ''}
+              업무판이 켜진 뒤 {turnN}턴 · 새 입력 {fmt(sumIn)} · 출력 {fmt(sumOut)} · 캐시 읽기 {fmt(sumCache)}
             </Text>
+            {s?.costUsd !== undefined && (
+              <Text size="caption" color="inactive" tabular wrap="wrap">
+                세션을 처음 연 뒤 전체 API 환산 {usd(s.costUsd)} (Claude Code가 알려 준 값 · 위 토큰보다 범위가 넓어요)
+              </Text>
+            )}
             {agentSplit && (
               <Text size="caption" color="inactive" tabular wrap="wrap">
                 {agentSplit}

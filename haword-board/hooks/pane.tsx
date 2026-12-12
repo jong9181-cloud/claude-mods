@@ -100,7 +100,7 @@ export type PlanActions = {
   undo: () => Promise<void>
 }
 
-export type PlanData = { steps: PlanItem[]; log: DoneStep[]; sel: string[]; isConfirming: boolean; undo: DoneStep[] | null }
+export type PlanData = { steps: PlanItem[]; log: DoneStep[]; sel: string[]; isConfirming: boolean; undo: DoneStep[] | null; activity?: Activity }
 
 // ── Claude 작업 상세 창 ──
 
@@ -108,6 +108,10 @@ export function renderPlanPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pl
   const { Box, Text, Button } = $.ui.resolve(e)
   const { steps, log, sel, isConfirming, undo } = d
   const doing = steps.filter(p => p.status === 'in_progress')
+  // 작업 목록 없이 일할 때: 이번(마지막) 턴의 도구 실행 기록
+  const act0 = d.activity ?? { isWorking: false, since: 0, steps: [] }
+  const acts = [...act0.steps].reverse()
+  const runActs = steps.length === 0 && act0.isWorking ? acts.filter(a => a.state === 'run') : []
   const todo = steps.filter(p => p.status === 'pending')
   const doneList = [...log].reverse()
   const order = doneList.map(doneKey)
@@ -191,10 +195,41 @@ export function renderPlanPane($: EngineInterface, e: RenderInput<'Pane'>, d: Pl
               </Text>
             ))}
           </Box>
+        ) : runActs.length ? (
+          <Box flexDirection="column" gap="xs">
+            {runActs.map(a => (
+              <Text key={`run-${a.id}`} weight="semibold" wrap="wrap">
+                ◐ {a.text}
+              </Text>
+            ))}
+          </Box>
         ) : (
-          empty('지금 진행 중인 단계가 없어요.')
+          empty(act0.isWorking ? `${hhmm(act0.since)}부터 작업 중이에요. 작업 목록 없이 진행해서 아래 실행 기록으로 보여요.` : '지금 진행 중인 단계가 없어요.')
         ),
       )}
+      {acts.length > 0 &&
+        section(
+          act0.isWorking ? '이번 턴 실행 기록' : '마지막 턴 실행 기록',
+          'inactive',
+          acts.length,
+          <Box flexDirection="column" gap="xs">
+            {acts.map(a => (
+              <Box key={`act-${a.id}`} flexDirection="row" gap="sm">
+                <Text size="caption" color={a.state === 'run' ? 'claude' : a.state === 'fail' ? 'error' : 'success'}>
+                  {a.state === 'run' ? '◐' : a.state === 'fail' ? '✕' : '✓'}
+                </Text>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text size="caption" color={a.state === 'run' ? undefined : 'inactive'} wrap="wrap">
+                    {a.text}
+                  </Text>
+                </Box>
+                <Text size="caption" color="inactive" tabular>
+                  {hhmm(a.at)}
+                </Text>
+              </Box>
+            ))}
+          </Box>,
+        )}
       {section(
         '할 일',
         'inactive',

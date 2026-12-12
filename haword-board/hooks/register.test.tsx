@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
+import { cmdText } from './activity'
 import { projectKey } from './scan'
 import { cmpVer, isDevRoot, judge } from './update'
 import { cellWidth, costOf, parseTz, tzLabel } from './util'
@@ -931,5 +932,25 @@ test('without a task list the work card shows the commands Claude is running', a
   expect(await text(ui, /^읽기 film\.html$/)).toBe('읽기 film.html')
   await $.turn.complete({ reason: 'answer', answer: '', text: '', turnId: 't2' } as never)
   expect(await text(ui, /마지막 턴에서 한 일/)).toBeTruthy()
+  await ui.unmount()
+})
+
+test('commands without a description drop the leading cd', () => {
+  expect(cmdText('cd /home/user/James_Diary-worktrees/x/.agents/skills && git status')).toBe('git status')
+  expect(cmdText('cd "/a b/c" && cd d; npm test')).toBe('npm test')
+  expect(cmdText('cd /home/user/James_Diary/docs/marketing')).toBe('폴더 이동 marketing')
+  expect(cmdText('ls -la')).toBe('ls -la')
+})
+
+test('the work detail pane shows the run log when there is no task list', async ($, on) => {
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '' } }))
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  engine(on)
+  await start($)
+  await $.turn.start({ text: 'go', turnId: 't2' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'cd /repo && npm test' } as never)
+  const ui = await $.ui.mount({ ...PANE, requestId: 'haword-board-plan', surface: 'desktop' })
+  expect(await text(ui, /^이번 턴 실행 기록$/)).toBe('이번 턴 실행 기록')
+  expect(await text(ui, /^npm test$/)).toBe('npm test')
   await ui.unmount()
 })

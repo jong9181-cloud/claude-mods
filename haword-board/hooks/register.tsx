@@ -7,6 +7,7 @@ import { renderHud } from './hud'
 import { readEnv, readLimits } from './limits'
 import { renderMainPane, renderPlanPane, type PaneActions, type PlanActions } from './pane'
 import { claimLock, exclusive, follow, mem, planScan, projectKey, resetMem, scanStep, type ScanSink } from './scan'
+import { stepText } from './activity'
 import { AUTO_EVERY, fetchLatest, isDevRoot, judge, runUpdate, UPD_IDLE, type Upd } from './update'
 import { isTzSet, PANE, PLAN_PANE, parseTz, setTzOffset, STORE, tzLabel, tzOffsetMin } from './util'
 
@@ -65,42 +66,6 @@ async function doUpdate($: EngineInterface): Promise<void> {
 
 // 이름을 바꾸기 전(work-board)의 업무판이 같이 켜져 있으면 패널·HUD·/board가 두 벌이 된다: 알려 준다.
 let stepSeq = 0
-const SILENT = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'ToolSearch', 'mcp__ccd_turn__update_plan', 'mcp__ccd_turn__wrap_up'])
-const fileName = (p: unknown) => (typeof p === 'string' ? (p.split(String.fromCharCode(92)).join('/').split('/').pop() ?? '') : '')
-const cut = (t: string, n = 70) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
-/** 도구 호출 한 번을 한 줄로: Bash는 Claude가 붙인 설명, 파일 도구는 파일 이름 */
-export function stepText(e: Record<string, unknown>): string | undefined {
-  const tool = typeof e.tool === 'string' ? e.tool : ''
-  if (!tool || SILENT.has(tool) || tool.endsWith('__update_plan') || tool.endsWith('__wrap_up')) return undefined
-  const str = (k: string) => (typeof e[k] === 'string' ? (e[k] as string).trim() : '')
-  switch (tool) {
-    case 'Bash':
-    case 'PowerShell':
-      return cut(str('description') || str('command').split('\n')[0] || '명령 실행')
-    case 'Read':
-      return `읽기 ${fileName(e.file_path)}`
-    case 'Edit':
-    case 'MultiEdit':
-    case 'NotebookEdit':
-      return `수정 ${fileName(e.file_path ?? e.notebook_path)}`
-    case 'Write':
-      return `작성 ${fileName(e.file_path)}`
-    case 'Grep':
-      return cut(`찾기 "${str('pattern')}"`)
-    case 'Glob':
-      return cut(`파일 찾기 ${str('pattern')}`)
-    case 'Agent':
-    case 'Task':
-      return cut(`에이전트 · ${str('description') || '하위 작업'}`)
-    case 'WebFetch':
-      return '웹 페이지 읽기'
-    case 'WebSearch':
-      return cut(`웹 검색 · ${str('query')}`)
-    default:
-      return cut(tool.startsWith('mcp__') ? tool.split('__').slice(2).join(' ') || tool : tool)
-  }
-}
-
 let tickN = 0
 async function checkOldMod($: EngineInterface): Promise<void> {
   const cmds = await $.command.list().catch(() => [])
@@ -393,7 +358,7 @@ export const register: Register = on => {
     if (!text) return next(e)
     const now = await $.clock.now()
     const id = `${now}-${++stepSeq}`
-    await update($, activity, a => ({ isWorking: true, since: a.isWorking ? a.since : now, steps: [...a.steps, { id, text, at: now, state: 'run' as const }].slice(-8) }))
+    await update($, activity, a => ({ isWorking: true, since: a.isWorking ? a.since : now, steps: [...a.steps, { id, text, at: now, state: 'run' as const }].slice(-30) }))
     const mark = (state: 'ok' | 'fail') => update($, activity, a => ({ ...a, steps: a.steps.map(s => (s.id === id ? { ...s, state } : s)) }))
     try {
       const r = await next(e)
@@ -580,6 +545,7 @@ export const register: Register = on => {
       sel: await read($, doneSel),
       isConfirming: await read($, doneConfirm),
       undo: await read($, doneUndo),
+      activity: await read($, activity),
     }, act)
   })
 
